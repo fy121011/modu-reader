@@ -95,6 +95,10 @@ class UpdateAsset {
       digest == other.digest;
 }
 
+/// 允许的附件名前缀。`legado-wenku8-` 是旧前缀，`modu-reader-` 是新前缀；
+/// 两个都保留，已安装的旧版本才能继续收到新包，新版本也能收到旧命名的包。
+const _assetNamePrefixes = <String>['legado-wenku8-', 'modu-reader-'];
+
 class AppRelease {
   const AppRelease({
     required this.tag,
@@ -122,7 +126,7 @@ class AppRelease {
       final url = Uri.tryParse(raw['browser_download_url']?.toString() ?? '');
       final size = raw['size'];
       if (name is! String ||
-          !name.startsWith('legado-wenku8-${version.name}-') ||
+          !_assetNamePrefixes.any((prefix) => name.startsWith('$prefix${version.name}-')) ||
           !const ['.apk', '.ipa', '.hap'].any(name.endsWith) ||
           url == null ||
           url.scheme != 'https' ||
