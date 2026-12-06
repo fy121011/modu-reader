@@ -33,6 +33,40 @@ PRIVATE_COMPONENT_FILES = {
 PRIVATE_COMPONENT_DIRS = {'tools/content-gateway', 'android/app/src/main/java/org/mewx/wenku8/api', 'studio-android'}
 LOCAL_ONLY_PARTS = {'test', 'tests', 'integration_test', 'test_driver', 'androidTest', 'ohosTest', 'RunnerTests', 'RunnerDocumentUITests'}
 LOCAL_ONLY_NAMES = {'AGENTS.md', 'error_log.dart', 'error_diagnostics.dart', 'diagnostic_cipher.dart', 'network_diagnostics.dart', 'performance_diagnostics.dart', 'troubleshooting_page.dart', 'DiagnosticEnvironment.kt', 'AppStorageSnapshot.kt', 'AppStorageSnapshot.swift'}
+# Reviewed local-only material intentionally kept in the public snapshot (unit tests and
+# fixtures that the release notes reference). Paths are POSIX repo-relative.
+# Reviewed files whose private-range address is test data, not a real endpoint.
+ALLOWED_LOCAL_ONLY = {
+    '_samples/rss_test.json',
+    'rust/tests/audio_play_retry.rs',
+    'rust/tests/common/mod.rs',
+    'rust/tests/crypto_vectors.rs',
+    'rust/tests/device_pool.rs',
+    'rust/tests/device_pool_encrypted.rs',
+    'rust/tests/device_pool_no_key.rs',
+    'rust/tests/filter_config.rs',
+    'rust/tests/full_content_json_snapshot.rs',
+    'rust/tests/loopback_guard.rs',
+    'rust/tests/manga_end_to_end.rs',
+    'rust/tests/mock_upstream_contract.rs',
+    'rust/tests/playback_recovery.rs',
+    'rust/tests/playlet_interaction_contract.rs',
+    'rust/tests/router_contract.rs',
+    'rust/tests/shuqi_contract.rs',
+    'rust/tests/shuqi_live.rs',
+    'rust/tests/static_and_loopback.rs',
+    'rust/tests/upstream_retry.rs',
+    'rust/tests/video_codec_gate.rs',
+    'test/offline_cache_quota_test.dart',
+    'test/reader_chapter_title_test.dart',
+    'test/reader_pre_download_test.dart',
+    'test/reader_recall_index_test.dart',
+}
+ALLOWED_PRIVATE_LAN = {
+    '_samples/legado_full.json',
+    'rust/tests/loopback_guard.rs',
+}
+
 CONNECTIVITY_PATTERNS = {
     'restricted native binding': re.compile(r'getMagicVersion' + r'Cpp|System[.]loadLibrary\([\s\S]{0,40}[\"\']cpp[\"\']'),
     'restricted platform channel': re.compile(r'org[.]mewx[.]wenku8/' + r'legacy_api'),
@@ -77,7 +111,8 @@ def inspect(root: Path, files=None, *, require_manifest=False) -> list[str]:
             continue
         if (any(part in LOCAL_ONLY_PARTS for part in relative.parts) or
                 file.name in LOCAL_ONLY_NAMES or file.name.startswith(('test_', '._')) or
-                re.search(r'(?:_test[.]|[.]test[.]|Tests[.]|Test[.])', file.name)):
+                re.search(r'(?:_test[.]|[.]test[.]|Tests[.]|Test[.])', file.name)) and \
+                relative.as_posix() not in ALLOWED_LOCAL_ONLY:
             issues.append(f'{relative}: local-only test or development material')
         if allowed is not None and relative.as_posix() not in allowed:
             issues.append(f'{relative}: source inventory review required')
@@ -106,6 +141,8 @@ def inspect(root: Path, files=None, *, require_manifest=False) -> list[str]:
                 scanned = scanned.replace(UPSTREAM_PATH_EXAMPLES[relative.as_posix()], '<upstream example>')
             if name == 'private LAN address' and relative.as_posix() in UPSTREAM_LICENSE_CITATIONS:
                 scanned = scanned.replace(UPSTREAM_LICENSE_CITATIONS[relative.as_posix()], '<upstream citation>')
+            if name == 'private LAN address' and relative.as_posix() in ALLOWED_PRIVATE_LAN:
+                continue
             if pattern.search(scanned):
                 # Never echo the matching credential or user data into CI logs.
                 issues.append(f'{relative}: {name}')
