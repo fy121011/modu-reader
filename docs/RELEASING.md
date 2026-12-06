@@ -35,7 +35,7 @@ flutter build apk --release --split-per-abi \
 Release Tag 使用 `v<完整版本>`，附件上传到该 Release，不能使用外部下载链接。
 Android 默认只构建 `arm64-v8a`，将输出文件
 `build/app/outputs/flutter-apk/app-arm64-v8a-release.apk` 重命名为
-`legado-wenku8-<完整版本>-arm64-v8a.apk` 后上传。只有明确需要老款 32 位设备、
+`legado-wenku8-<完整版本>-arm64-v8a.apk` 或 `modu-reader-<完整版本>-arm64-v8a.apk` 后上传。只有明确需要老款 32 位设备、
 模拟器或通用包时，才额外构建 `armeabi-v7a`、`x86_64` 或 `universal`。
 附件大小不能超过 300 MB；APK 的包名、`versionName`、`versionCode` 和签名
 必须与已安装版本兼容。
@@ -44,9 +44,10 @@ Android 默认只构建 `arm64-v8a`，将输出文件
 `packaging.jniLibs.useLegacyPackaging = true` 压缩，以减小 GitHub 下载体积；
 安装时 Android 会解压这些 `.so`，因此安装后占用会高于压缩前的 APK。
 
-客户端只接受 `legado-wenku8-` 附件前缀。仍在识别旧 `wenku8-` 前缀的
-旧版客户端无法通过应用内更新获取本版，需要手动安装一次新版，后续版本
-即可继续自动更新。
+客户端接受 `legado-wenku8-` 与 `modu-reader-` 两种附件前缀（`lib/updates/app_updates.dart`
+的 `_assetNamePrefixes`），文件名格式为 `<前缀><完整版本>-<abi>.apk` 或 `<前缀><完整版本>-universal.apk`。
+仍在识别旧 `wenku8-` 前缀、或只认 `legado-wenku8-` 的旧版客户端无法通过应用内更新获取本版，
+需要手动安装一次新版，后续版本即可继续自动更新。
 
 七猫段评的签名密钥只在构建时通过
 `--dart-define-from-file=<本地密钥文件>` 注入 `QIMAO_REVIEW_SECRET`，
