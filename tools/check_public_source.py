@@ -66,6 +66,19 @@ ALLOWED_PRIVATE_LAN = {
     '_samples/legado_full.json',
     'rust/tests/loopback_guard.rs',
 }
+# Reviewed public web pages of the built-in 轻小说文库 site, reached over the
+# ordinary HTML site rather than the private API. Only these literals are
+# exempted, and only in these reviewed files: the restricted service endpoint
+# rule still rejects /modules/ and /api/ paths, and every other provider address
+# in the same files is still scanned.
+ALLOWED_PUBLIC_WEB = {
+    'lib/official_books.dart': ('www.wenku8' + '.cc',),
+    'lib/services/wenku8_parse.dart': ('img.wenku8' + '.com',),
+    'lib/services/wenku8_source.dart': (
+        'www.wenku8' + '.cc',
+        'www.wenku8' + '.net',
+    ),
+}
 
 CONNECTIVITY_PATTERNS = {
     'restricted native binding': re.compile(r'getMagicVersion' + r'Cpp|System[.]loadLibrary\([\s\S]{0,40}[\"\']cpp[\"\']'),
@@ -133,7 +146,11 @@ def inspect(root: Path, files=None, *, require_manifest=False) -> list[str]:
         except (UnicodeDecodeError, ValueError):
             continue
         for name, pattern in CONNECTIVITY_PATTERNS.items():
-            if pattern.search(text):
+            scanned = text
+            if name == 'restricted provider address':
+                for literal in ALLOWED_PUBLIC_WEB.get(relative.as_posix(), ()):
+                    scanned = scanned.replace(literal, '<reviewed public web>')
+            if pattern.search(scanned):
                 issues.append(f'{relative}: {name}')
         for name, pattern in PATTERNS.items():
             scanned = text

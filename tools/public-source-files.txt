@@ -842,6 +842,8 @@ lib/s3_book_documents.dart
 lib/scroll_edge_blur.dart
 lib/services/fanqie_core_service.dart
 lib/services/fanqie_core_source.dart
+lib/services/wenku8_parse.dart
+lib/services/wenku8_source.dart
 lib/setting_menu.dart
 lib/shelf_selection.dart
 lib/src/rust/api.dart

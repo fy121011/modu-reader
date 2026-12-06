@@ -57,6 +57,32 @@ const _artCleanup =
     '清理了 16 个已无任何界面、脚本与小组件引用的历史插画素材（约 22 MB）。这些素材'
     '本来就不进安装包，删掉不影响 App 体积与显示，只是让每次 clone / fork 少背 22 MB；'
     '当前在用的那一套插画完全不动。';
+const _wenku8Site =
+    '发现页「晋江」之后新增「轻小说文库」官方站点，榜单、搜索、书籍详情、目录与正文全部打通。'
+    '首页四个板块（今日热榜、最近更新、新书风云榜、每周书单）以及搜索、详情、目录、正文'
+    '无需登录即可直接阅读。';
+const _wenku8Ranking =
+    '文库共 16 个榜单，其中 12 个需要登录才能查看。可在发现页「轻小说文库」Tab 内用文库账号密码登录，'
+    '登录状态会被记住；未登录时该 Tab 会明确提示「需要登录轻小说文库」并给出登录入口，'
+    '不会一直停在加载骨架屏。';
+const _wenku8Stability =
+    '文库通道只走网页接口，并去掉了会触发站点拒绝的编码参数；正文优先取带插图的桌面版页面，'
+    '取不到时回退到手机版。';
+const _wenku8OwnSearch =
+    '发现页「轻小说文库」Tab 内新增独立的文库搜索框：只查文库站内（先按书名，无结果再按作者），'
+    '与书源搜索分开，搜索结果点开直接走文库直读。';
+const _searchConcurrency =
+    '书源搜索提速：并发上限默认从 24 提到 48（原生线程池同步放宽），单源搜索超时从 15 秒缩到 8 秒，'
+    '卡死的书源不再占着名额等满超时，1000 个书源整轮搜索约快一倍。'
+    '提高并发不改变结果集；超时缩短后，单次响应超过 8 秒的书源这一轮会被跳过，下一轮自动排到最后重试。'
+    '并发档位可在「我的 - 书源 - 书源操作 - 搜索并发」里选 24 / 48 / 96。';
+const _release112Changes = [
+  _wenku8Site,
+  _wenku8Ranking,
+  _wenku8OwnSearch,
+  _wenku8Stability,
+  _searchConcurrency,
+];
 const _release111Changes = [
   _cacheQuota,
   _recallIndex,
@@ -107,13 +133,21 @@ $releaseRightsNotice
 
 **$currentReleaseSourcePolicy**
 
-### 本次更新（1.1.1）
+### 本次更新（1.1.2）
+
+- $_wenku8Site
+- $_wenku8Ranking
+- $_wenku8OwnSearch
+- $_wenku8Stability
+- $_searchConcurrency
+
+### 上一版（1.1.1）
 
 - $_cacheQuota
 - $_recallIndex
 - $_artCleanup
 
-### 上一版（1.1.0）
+### 更早（1.1.0）
 
 - $_perfConcurrency
 - $_testHarness
@@ -144,13 +178,22 @@ const currentReleaseNotes = publicReleaseNotes;
 const currentReleaseSummary = [
   releaseFreeNotice,
   currentReleaseSourcePolicy,
+  ..._release112Changes,
   ..._release111Changes,
   ..._maintenanceChanges,
   ..._changes,
   releaseMaintenanceNotice,
 ];
 const currentReleaseSections = [
-  ReleaseSection('1.1.1 本次更新', [
+  ReleaseSection('1.1.2 本次更新', [
+    ..._release112Changes,
+    releaseMaintenanceNotice,
+    _androidInstall,
+    _iosInstall,
+    _harmonyInstall,
+    _backup,
+  ]),
+  ReleaseSection('1.1.1 上一版', [
     ..._release111Changes,
     releaseMaintenanceNotice,
     _androidInstall,
