@@ -77,8 +77,11 @@ class BookSourcePlugin :
             readerConfig = { flutterReaderConfig() },
         )
         // Search fans out over the whole source library. A small pool makes a
-        // slow source hold every later request for its full HTTP timeout.
-        val worker = Executors.newFixedThreadPool(24)
+        // slow source hold every later request for its full HTTP timeout, so the
+        // pool has to cover the highest concurrency the Dart side allows
+        // (searchConcurrencyOptions = 24 / 48 / 96). A fixed pool allocates its
+        // threads lazily, so only the threads actually used ever get created.
+        val worker = Executors.newFixedThreadPool(96)
         engine = bookSourceEngine
         executor = worker
         channel = MethodChannel(binding.binaryMessenger, ChannelName).also {

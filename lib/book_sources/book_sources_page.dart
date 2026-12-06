@@ -24,6 +24,7 @@ import 'book_source_store.dart';
 import 'batch_change_source_page.dart';
 import '../catalog.dart';
 import '../local_books.dart' show isLocalBook;
+import '../performance_preferences.dart';
 
 /// Source registry using the app's existing archive panels and glass controls.
 class BookSourcesPage extends StatefulWidget {
@@ -487,6 +488,12 @@ class _BookSourcesPageState extends State<BookSourcesPage> {
             order: 7,
             onPressed: () => Navigator.pop(menu, 'prune'),
           ),
+          GlassMenuItem(
+            label: '搜索并发',
+            icon: CupertinoIcons.bolt,
+            order: 8,
+            onPressed: () => Navigator.pop(menu, 'concurrency'),
+          ),
         ],
       ),
     );
@@ -508,6 +515,8 @@ class _BookSourcesPageState extends State<BookSourcesPage> {
         await _openValidation(_visibleSources);
       case 'prune':
         await _openPruneSettings();
+      case 'concurrency':
+        await _openConcurrencySettings();
     }
   }
 
@@ -516,6 +525,13 @@ class _BookSourcesPageState extends State<BookSourcesPage> {
     reduceMotion: MediaQuery.disableAnimationsOf(context),
     heightFactor: .6,
     builder: (_) => _AutoPruneSheet(library: _library),
+  );
+
+  Future<void> _openConcurrencySettings() => showJellySheet<void>(
+    context: context,
+    reduceMotion: MediaQuery.disableAnimationsOf(context),
+    heightFactor: .5,
+    builder: (_) => _SearchConcurrencySheet(library: _library),
   );
 
   Future<void> _openValidation(List<BookSource> sources) =>
@@ -2412,6 +2428,124 @@ class _SourceEditorSheet extends StatefulWidget {
 
   @override
   State<_SourceEditorSheet> createState() => _SourceEditorSheetState();
+}
+
+/// 搜索并发：整轮书源搜索同时在飞的请求数上限。
+class _SearchConcurrencySheet extends StatefulWidget {
+  const _SearchConcurrencySheet({required this.library});
+
+  final BookSourceLibrary library;
+
+  @override
+  State<_SearchConcurrencySheet> createState() =>
+      _SearchConcurrencySheetState();
+}
+
+class _SearchConcurrencySheetState extends State<_SearchConcurrencySheet> {
+  bool _busy = false;
+
+  Future<void> _save(Future<void> Function() action) async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      await action();
+    } catch (_) {
+      if (mounted) {
+        showNovelFeedback(context, '设置保存失败，请重试', haptic: HapticCue.error);
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final library = widget.library;
+    final scheme = Theme.of(context).colorScheme;
+    final muted = scheme.onSurfaceVariant;
+    final current = library.searchConcurrency;
+
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(24, 8, 24, 24),
+      children: [
+        const ArchiveSection(title: '搜索并发', code: 'SOURCE / CONCURRENCY'),
+        const SizedBox(height: 12),
+        AppText(
+          '整轮书源搜索时同时在飞的请求数上限。书源越多、档位越高，首屏出结果越快，'
+          '整轮也越早跑完；代价是手机更热、内存占用更高，个别站点可能限流。'
+          '单源搜索超时固定为 8 秒，卡死的书源不会占着名额等满 15 秒。',
+          style: TextStyle(fontSize: 12, height: 1.5, color: muted),
+        ),
+        const SizedBox(height: 18),
+        Wrap(
+          spacing: 10,
+          runSpacing: 10,
+          children: [
+            for (final value in searchConcurrencyOptions)
+              Semantics(
+                button: true,
+                selected: current == value,
+                label: '搜索并发 $value',
+                child: GestureDetector(
+                  key: ValueKey('source-search-concurrency-$value'),
+                  onTap: _busy
+                      ? null
+                      : () => _save(() => library.setSearchConcurrency(value)),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 11,
+                    ),
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(
+                        color: current == value
+                            ? scheme.primary
+                            : scheme.outlineVariant,
+                        width: current == value ? 1.4 : .8,
+                      ),
+                      color: current == value
+                          ? scheme.primary.withValues(alpha: .08)
+                          : null,
+                    ),
+                    child: AppText(
+                      '$value 并发',
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: current == value
+                            ? FontWeight.w700
+                            : FontWeight.w500,
+                        color: current == value ? scheme.primary : null,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+        const SizedBox(height: 18),
+        ContentPanel(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const AppText(
+                '说明',
+                style: TextStyle(fontWeight: FontWeight.w600),
+              ),
+              const SizedBox(height: 6),
+              AppText(
+                '当前档位：$current 并发。1000 个书源在 24 并发下要跑 40 多轮，'
+                '整轮会拖到几分钟；48 并发约快一倍。提高并发不改变结果集，'
+                '但单次响应超过 8 秒的书源这一轮会被跳过，下一轮自动排到最后重试。'
+                '开启低性能档（省电 / 电子墨水）时并发仍会被压到 8。',
+                style: TextStyle(fontSize: 12, height: 1.5, color: muted),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
 }
 
 /// 失效书源自动清理：连续 N 轮搜索失败（且整轮搜索跑完）后从书源库移除。
