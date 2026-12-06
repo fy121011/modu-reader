@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 
+import 'app_interactions.dart';
 import 'app_palette.dart';
 import 'app_search_field.dart';
 import 'app_ui.dart';
@@ -19,6 +20,7 @@ import 'feature_pages.dart';
 import 'library_state.dart';
 import 'official_books.dart';
 import 'pages.dart' show NovelRow, openDetail, openInSourceSearch;
+import 'services/wenku8_source.dart';
 
 /// 发现页直接请求起点/番茄官网榜单接口，不经过书源规则，也不要求导入书源。
 class DiscoveryRankingsPage extends StatefulWidget {
@@ -138,6 +140,12 @@ class DiscoveryRankingsPageState extends State<DiscoveryRankingsPage> {
   bool _fanqieCoreLoading = false;
   bool _fanqieCatalogUnavailable = false;
   Future<void>? _fanqieCoreFuture;
+  // 轻小说文库榜单需要登录；这里只缓存展示用的登录态。
+  bool _wenku8LoggedIn = false;
+  String _wenku8Username = '';
+  // 轻小说文库独立搜索：只查文库站内，与书源搜索分开。
+  final _wenku8SearchText = TextEditingController();
+  String _wenku8Query = '';
 
   List<OfficialRanking> get _rankings {
     if (_site == OfficialSite.fanqie && !_fanqieLibrary) {
@@ -158,6 +166,9 @@ class DiscoveryRankingsPageState extends State<DiscoveryRankingsPage> {
   }
 
   String get _contentKey {
+    if (_site == OfficialSite.wenku8 && _wenku8Query.isNotEmpty) {
+      return 'wenku8-search-$_wenku8Query';
+    }
     if (_site == OfficialSite.fanqie && _fanqieLibrary) {
       return 'fanqie-library-$_fanqieLibraryGender-'
           '$_fanqieLibraryCategoryId';
@@ -191,6 +202,7 @@ class DiscoveryRankingsPageState extends State<DiscoveryRankingsPage> {
       ),
       OfficialSite.shuqi => item,
       OfficialSite.jinjiang => item,
+      OfficialSite.wenku8 => item,
     };
   }
 
@@ -208,6 +220,7 @@ class DiscoveryRankingsPageState extends State<DiscoveryRankingsPage> {
             : qimaoMaleCategories,
       OfficialSite.shuqi => const [],
       OfficialSite.jinjiang => const [],
+      OfficialSite.wenku8 => const [],
     };
   }
 
@@ -216,6 +229,7 @@ class DiscoveryRankingsPageState extends State<DiscoveryRankingsPage> {
     super.initState();
     _scrollController.addListener(_onScroll);
     unawaited(_load(reset: true));
+    unawaited(_restoreWenku8Session());
   }
 
   @override
@@ -223,10 +237,12 @@ class DiscoveryRankingsPageState extends State<DiscoveryRankingsPage> {
     _scrollController
       ..removeListener(_onScroll)
       ..dispose();
+    _wenku8SearchText.dispose();
     super.dispose();
   }
 
   void _onScroll() {
+    if (_wenku8Query.isNotEmpty) return;
     if (!_hasMore || _loading || _error != null) return;
     if (!_scrollController.hasClients) return;
     final position = _scrollController.position;
@@ -235,6 +251,7 @@ class DiscoveryRankingsPageState extends State<DiscoveryRankingsPage> {
   }
 
   Future<void> _load({required bool reset, bool refresh = false}) async {
+    if (_wenku8Query.isNotEmpty) return;
     final generation = ++_generation;
     final library = _site == OfficialSite.fanqie && _fanqieLibrary;
     final ranking = _ranking;
@@ -352,6 +369,8 @@ class DiscoveryRankingsPageState extends State<DiscoveryRankingsPage> {
     setState(() {
       _site = site;
       _rankingId = first?.id ?? '';
+      _wenku8Query = '';
+      _wenku8SearchText.clear();
       if (site == OfficialSite.qidian) {
         _qidianCategoryId = '';
       } else if (site == OfficialSite.fanqie) {
@@ -378,12 +397,21 @@ class DiscoveryRankingsPageState extends State<DiscoveryRankingsPage> {
   }
 
   Future<void> _selectRanking(OfficialRanking ranking) async {
-    if (ranking.id == _rankingId && (_loaded || _loading)) return;
+    final searching = _wenku8Query.isNotEmpty;
+    if (!searching &&
+        ranking.id == _rankingId &&
+        (_loaded || _loading)) {
+      return;
+    }
     final genderChanged =
         ranking.site == OfficialSite.qimao &&
         ranking.gender != _ranking?.gender;
     setState(() {
       _rankingId = ranking.id;
+      if (searching) {
+        _wenku8Query = '';
+        _wenku8SearchText.clear();
+      }
       if (ranking.site == OfficialSite.qidian) {
         _qidianCategoryId = '';
       } else if (genderChanged) {
@@ -400,6 +428,7 @@ class DiscoveryRankingsPageState extends State<DiscoveryRankingsPage> {
       OfficialSite.qimao => _qimaoCategoryId,
       OfficialSite.shuqi => '',
       OfficialSite.jinjiang => '',
+      OfficialSite.wenku8 => '',
     };
     if (category.id == current && (_loaded || _loading)) return;
     setState(() {
@@ -469,7 +498,60 @@ class DiscoveryRankingsPageState extends State<DiscoveryRankingsPage> {
     await _load(reset: true);
   }
 
+  /// 轻小说文库站内搜索：只走文库自己的接口，不并入书源搜索。
+  Future<void> _searchWenku8(String query) async {
+    final keyword = query.trim();
+    if (keyword.isEmpty) {
+      _clearWenku8Search();
+      return;
+    }
+    final generation = ++_generation;
+    if (_scrollController.hasClients && _scrollController.offset > 0) {
+      _scrollController.jumpTo(0);
+    }
+    setState(() {
+      _wenku8Query = keyword;
+      _loading = true;
+      _items = const [];
+      _error = null;
+      _page = 0;
+      _hasMore = false;
+      _loaded = false;
+    });
+    try {
+      final result = await Wenku8Source.search(keyword, 1);
+      if (!mounted || generation != _generation) return;
+      setState(() {
+        _items = List.unmodifiable([
+          for (final book in result.books)
+            if (book.title.trim().isNotEmpty) book.toNovel(),
+        ]);
+        _loaded = true;
+        _error = null;
+        _hasMore = false;
+      });
+    } on Object catch (error) {
+      if (!mounted || generation != _generation) return;
+      setState(() => _error = error);
+    } finally {
+      if (mounted && generation == _generation) {
+        setState(() => _loading = false);
+      }
+    }
+  }
+
+  void _clearWenku8Search() {
+    if (_wenku8Query.isEmpty) return;
+    _wenku8SearchText.clear();
+    setState(() => _wenku8Query = '');
+    unawaited(_load(reset: true));
+  }
+
   Future<void> _refresh() async {
+    if (_wenku8Query.isNotEmpty) {
+      await _searchWenku8(_wenku8Query);
+      return;
+    }
     final needsCatalog =
         _site == OfficialSite.fanqie &&
         !_fanqieLibrary &&
@@ -615,7 +697,8 @@ class DiscoveryRankingsPageState extends State<DiscoveryRankingsPage> {
     // discoveryViewMode / discoveryShelfPreferences 控制，下方网格独立翻页。
     final mode = state.discoveryViewMode;
     final grid = mode.isGrid;
-    final featuredCount = mode.hasShelf
+    final searching = _site == OfficialSite.wenku8 && _wenku8Query.isNotEmpty;
+    final featuredCount = mode.hasShelf && !searching
         ? state.discoveryShelfPreferences.featuredCount(_items.length)
         : 0;
     final featured = featuredCount > 0
@@ -641,19 +724,18 @@ class DiscoveryRankingsPageState extends State<DiscoveryRankingsPage> {
                 padding: const EdgeInsets.fromLTRB(24, 20, 24, 0),
                 child: BookCollectionSkeleton(
                   rows: 5,
-                  label: library ? '正在读取书库' : '正在读取榜单',
+                  label: searching
+                      ? '正在搜索轻小说文库'
+                      : library
+                      ? '正在读取书库'
+                      : '正在读取榜单',
                 ),
               ),
             )
           else if (_error != null && _items.isEmpty)
             SliverFillRemaining(
               hasScrollBody: false,
-              child: ContentNotice(
-                icon: CupertinoIcons.wifi_exclamationmark,
-                title: library ? '书库加载失败' : '榜单加载失败',
-                message: _errorText(_error!),
-                onRetry: _refresh,
-              ),
+              child: _errorNotice(library, searching),
             )
           else if (!library &&
               _site == OfficialSite.fanqie &&
@@ -671,12 +753,19 @@ class DiscoveryRankingsPageState extends State<DiscoveryRankingsPage> {
           else if (_loaded && _items.isEmpty)
             SliverFillRemaining(
               hasScrollBody: false,
-              child: ContentNotice(
-                icon: CupertinoIcons.book,
-                title: library ? '书库暂无书籍' : '榜单暂无书籍',
-                message: library ? '换一个分类，或下拉刷新后重试。' : '换一个榜单，或下拉刷新后重试。',
-                onRetry: _refresh,
-              ),
+              child: searching
+                  ? ContentNotice(
+                      icon: CupertinoIcons.search,
+                      title: '没有找到相关书籍',
+                      message: '文库站内搜索按书名或作者匹配，换个关键词再试。',
+                      onRetry: _refresh,
+                    )
+                  : ContentNotice(
+                      icon: CupertinoIcons.book,
+                      title: library ? '书库暂无书籍' : '榜单暂无书籍',
+                      message: library ? '换一个分类，或下拉刷新后重试。' : '换一个榜单，或下拉刷新后重试。',
+                      onRetry: _refresh,
+                    ),
             )
           else ...[
             if (featured.isNotEmpty)
@@ -836,6 +925,42 @@ class DiscoveryRankingsPageState extends State<DiscoveryRankingsPage> {
               child: AppText(site.label),
             ),
         ]),
+        if (_site == OfficialSite.wenku8) ...[
+          const SizedBox(height: 8),
+          _chipRow([
+            GlassTextButton(
+              key: const ValueKey('wenku8-account'),
+              compact: true,
+              onPressed: _wenku8LoggedIn ? _logoutWenku8 : _openWenku8Login,
+              child: AppText(
+                _wenku8LoggedIn
+                    ? '已登录 $_wenku8Username · 退出'
+                    : '登录文库账号（榜单需要）',
+              ),
+            ),
+          ]),
+          const SizedBox(height: 8),
+          AppSearchField(
+            inputKey: const ValueKey('wenku8-search-input'),
+            controller: _wenku8SearchText,
+            hint: '搜索轻小说文库（书名或作者）',
+            onChanged: (value) {
+              if (value.trim().isEmpty) _clearWenku8Search();
+            },
+            onSubmitted: _searchWenku8,
+          ),
+          if (_wenku8Query.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            _chipRow([
+              GlassTextButton(
+                key: const ValueKey('wenku8-search-exit'),
+                compact: true,
+                onPressed: _clearWenku8Search,
+                child: AppText('搜索「$_wenku8Query」· 返回榜单'),
+              ),
+            ]),
+          ],
+        ],
         if (_site == OfficialSite.fanqie) ...[
           const SizedBox(height: 8),
           _chipRow([
@@ -1007,6 +1132,128 @@ class DiscoveryRankingsPageState extends State<DiscoveryRankingsPage> {
   }
 
   String _errorText(Object error) => '$error';
+
+  /// 失败态必须说清原因：轻小说文库榜单需要登录时给出登录入口，
+  /// 而不是停在骨架屏上。
+  Widget _errorNotice(bool library, bool searching) {
+    final error = _error!;
+    if (searching) {
+      return ContentNotice(
+        icon: CupertinoIcons.wifi_exclamationmark,
+        title: '轻小说文库搜索失败',
+        message: _errorText(error),
+        onRetry: _refresh,
+      );
+    }
+    if (error is Wenku8Exception && error.needsLogin) {
+      return ContentNotice(
+        icon: CupertinoIcons.lock,
+        title: '需要登录轻小说文库',
+        message: '「${_ranking?.title ?? '该榜单'}」只有登录文库账号后才能查看。'
+            '首页四个板块与搜索、详情、目录、正文无需登录。',
+        actionLabel: '登录账号',
+        onRetry: _openWenku8Login,
+        secondaryAction: GlassTextButton(
+          onPressed: _refresh,
+          child: const AppText('重试'),
+        ),
+      );
+    }
+    return ContentNotice(
+      icon: CupertinoIcons.wifi_exclamationmark,
+      title: library ? '书库加载失败' : '榜单加载失败',
+      message: _errorText(error),
+      onRetry: _refresh,
+    );
+  }
+
+  Future<void> _restoreWenku8Session() async {
+    await Wenku8Session.ensureLoaded();
+    if (!mounted) return;
+    setState(() {
+      _wenku8LoggedIn = Wenku8Session.isLoggedIn;
+      _wenku8Username = Wenku8Session.username;
+    });
+  }
+
+  Future<void> _openWenku8Login() async {
+    final nameController = TextEditingController(text: Wenku8Session.username);
+    final passwordController = TextEditingController();
+    final result = await showJellySheet<(String, String)>(
+      context: context,
+      reduceMotion: widget.state.reduceMotion,
+      heightFactor: .52,
+      builder: (sheet) => Padding(
+        padding: const EdgeInsets.fromLTRB(24, 8, 24, 24),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const ArchiveSection(title: '登录轻小说文库', code: 'WENKU8 / ACCOUNT'),
+            const SizedBox(height: 8),
+            CupertinoTextField(
+              key: const ValueKey('wenku8-login-name'),
+              controller: nameController,
+              placeholder: '文库账号',
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              textInputAction: TextInputAction.next,
+            ),
+            const SizedBox(height: 10),
+            CupertinoTextField(
+              key: const ValueKey('wenku8-login-password'),
+              controller: passwordController,
+              placeholder: '密码',
+              obscureText: true,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            ),
+            const SizedBox(height: 10),
+            AppText(
+              '账号只用于读取需要登录的榜单，不会用于其他用途。',
+              style: TextStyle(
+                fontSize: 12,
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
+              ),
+            ),
+            const Spacer(),
+            GlassTextButton(
+              key: const ValueKey('wenku8-login-submit'),
+              onPressed: () => Navigator.pop(
+                sheet,
+                (nameController.text.trim(), passwordController.text),
+              ),
+              child: const AppText('登录'),
+            ),
+          ],
+        ),
+      ),
+    );
+    nameController.dispose();
+    passwordController.dispose();
+    if (result == null || !mounted) return;
+    final (name, password) = result;
+    try {
+      await Wenku8Source.login(name, password);
+      if (!mounted) return;
+      setState(() {
+        _wenku8LoggedIn = true;
+        _wenku8Username = Wenku8Session.username;
+      });
+      showNovelFeedback(context, '已登录轻小说文库');
+      await _load(reset: true, refresh: true);
+    } on Object catch (error) {
+      if (!mounted) return;
+      showNovelFeedback(context, '$error');
+    }
+  }
+
+  Future<void> _logoutWenku8() async {
+    await Wenku8Source.logout();
+    if (!mounted) return;
+    setState(() {
+      _wenku8LoggedIn = false;
+      _wenku8Username = '';
+    });
+    await _load(reset: true, refresh: true);
+  }
 }
 
 class _FanqieCategoryPicker extends StatefulWidget {

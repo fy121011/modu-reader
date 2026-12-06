@@ -14,8 +14,9 @@ import 'book_sources/qidian_search_webview.dart';
 import 'catalog.dart';
 import 'cover_disk_cache.dart';
 import 'services/fanqie_core_source.dart';
+import 'services/wenku8_source.dart';
 
-enum OfficialSite { qidian, fanqie, qimao, shuqi, jinjiang }
+enum OfficialSite { qidian, fanqie, qimao, shuqi, jinjiang, wenku8 }
 
 extension OfficialSiteLabel on OfficialSite {
   String get label => switch (this) {
@@ -24,6 +25,7 @@ extension OfficialSiteLabel on OfficialSite {
     OfficialSite.qimao => '七猫',
     OfficialSite.shuqi => '书旗',
     OfficialSite.jinjiang => '晋江',
+    OfficialSite.wenku8 => '轻小说文库',
   };
 
   /// 起点/番茄/七猫/书旗/晋江均支持应用内直读（详情、目录、正文都走官方）。
@@ -365,6 +367,104 @@ const officialRankings = <OfficialRanking>[
     site: OfficialSite.jinjiang,
     kind: '16',
   ),
+  // 轻小说文库：前四个来自 WAP 首页，免登录即可读取；
+  // 其余为 toplist.php 的榜单，需要登录文库账号。
+  OfficialRanking(
+    id: 'wenku8-home-dayvisit',
+    title: '今日热榜',
+    site: OfficialSite.wenku8,
+    kind: 'home:今日热榜',
+  ),
+  OfficialRanking(
+    id: 'wenku8-home-lastupdate',
+    title: '最近更新',
+    site: OfficialSite.wenku8,
+    kind: 'home:最近更新',
+  ),
+  OfficialRanking(
+    id: 'wenku8-home-postdate',
+    title: '新书风云榜',
+    site: OfficialSite.wenku8,
+    kind: 'home:新书风云榜',
+  ),
+  OfficialRanking(
+    id: 'wenku8-home-weekly',
+    title: '每周书单',
+    site: OfficialSite.wenku8,
+    kind: 'home:每周书单',
+  ),
+  OfficialRanking(
+    id: 'wenku8-top-allvisit',
+    title: '总排行榜',
+    site: OfficialSite.wenku8,
+    kind: 'toplist:allvisit',
+  ),
+  OfficialRanking(
+    id: 'wenku8-top-allvote',
+    title: '总推荐榜',
+    site: OfficialSite.wenku8,
+    kind: 'toplist:allvote',
+  ),
+  OfficialRanking(
+    id: 'wenku8-top-monthvisit',
+    title: '月排行榜',
+    site: OfficialSite.wenku8,
+    kind: 'toplist:monthvisit',
+  ),
+  OfficialRanking(
+    id: 'wenku8-top-monthvote',
+    title: '月推荐榜',
+    site: OfficialSite.wenku8,
+    kind: 'toplist:monthvote',
+  ),
+  OfficialRanking(
+    id: 'wenku8-top-weekvisit',
+    title: '周排行榜',
+    site: OfficialSite.wenku8,
+    kind: 'toplist:weekvisit',
+  ),
+  OfficialRanking(
+    id: 'wenku8-top-weekvote',
+    title: '周推荐榜',
+    site: OfficialSite.wenku8,
+    kind: 'toplist:weekvote',
+  ),
+  OfficialRanking(
+    id: 'wenku8-top-dayvisit',
+    title: '日排行榜',
+    site: OfficialSite.wenku8,
+    kind: 'toplist:dayvisit',
+  ),
+  OfficialRanking(
+    id: 'wenku8-top-dayvote',
+    title: '日推荐榜',
+    site: OfficialSite.wenku8,
+    kind: 'toplist:dayvote',
+  ),
+  OfficialRanking(
+    id: 'wenku8-top-postdate',
+    title: '最新入库',
+    site: OfficialSite.wenku8,
+    kind: 'toplist:postdate',
+  ),
+  OfficialRanking(
+    id: 'wenku8-top-lastupdate',
+    title: '最近更新榜',
+    site: OfficialSite.wenku8,
+    kind: 'toplist:lastupdate',
+  ),
+  OfficialRanking(
+    id: 'wenku8-top-goodnum',
+    title: '总收藏榜',
+    site: OfficialSite.wenku8,
+    kind: 'toplist:goodnum',
+  ),
+  OfficialRanking(
+    id: 'wenku8-top-size',
+    title: '字数排行',
+    site: OfficialSite.wenku8,
+    kind: 'toplist:size',
+  ),
 ];
 
 class OfficialBook {
@@ -505,6 +605,7 @@ class OfficialBookService {
     OfficialSite.fanqie,
     OfficialSite.qimao,
     OfficialSite.shuqi,
+    OfficialSite.wenku8,
   ];
 
   static Future<OfficialRankingPage> search(
@@ -526,6 +627,9 @@ class OfficialBookService {
     if (site == OfficialSite.jinjiang) {
       return _jinjiangSearch(query.trim(), page);
     }
+    if (site == OfficialSite.wenku8) {
+      return Wenku8Source.search(query.trim(), page);
+    }
     final uri = switch (site) {
       OfficialSite.qimao => Uri.https(
         'api-www.qimao.com',
@@ -539,7 +643,8 @@ class OfficialBookService {
       OfficialSite.qidian => Uri.https('m.qidian.com', '/search', {
         'kw': query.trim(),
       }),
-      // 晋江在上方已提前 return，此分支仅为让 switch 覆盖全部枚举值。
+      // 晋江、轻小说文库在上方已提前 return，此分支仅为让 switch 覆盖全部枚举值。
+      OfficialSite.wenku8 => Uri.https('www.wenku8.cc', '/wap/', {}),
       OfficialSite.jinjiang => Uri.https('www.jjwxc.net', '/search.php', {
         'kw': query.trim(),
         't': '1',
@@ -707,6 +812,10 @@ class OfficialBookService {
           );
         }
         hasMore = false;
+      case OfficialSite.wenku8:
+        // 轻小说文库搜索是 POST 请求，见 Wenku8Source.search；
+        // 此分支仅为让 switch 覆盖全部枚举值。
+        break;
     }
     return OfficialRankingPage(
       books: books,
@@ -1228,6 +1337,7 @@ class OfficialBookService {
       OfficialSite.qimao => _qimaoRanking(ranking, page),
       OfficialSite.shuqi => _shuqiRanking(ranking, page),
       OfficialSite.jinjiang => _jinjiangRanking(ranking, page),
+      OfficialSite.wenku8 => Wenku8Source.ranking(ranking, page),
     };
   }
 
@@ -1341,6 +1451,7 @@ class OfficialBookService {
       OfficialSite.qimao => _qimaoDetail(ref),
       OfficialSite.shuqi => _shuqiDetail(ref),
       OfficialSite.jinjiang => _jinjiangDetail(ref),
+      OfficialSite.wenku8 => Wenku8Source.detail(ref),
     };
   }
 
@@ -1351,6 +1462,7 @@ class OfficialBookService {
       OfficialSite.qimao => _qimaoChapters(ref),
       OfficialSite.shuqi => _shuqiChapters(ref),
       OfficialSite.jinjiang => _jinjiangChapters(ref),
+      OfficialSite.wenku8 => Wenku8Source.chapters(ref),
     };
   }
 
@@ -1362,6 +1474,7 @@ class OfficialBookService {
       OfficialSite.qimao => _qimaoContent(chapterUrl),
       OfficialSite.shuqi => _shuqiContent(chapterUrl),
       OfficialSite.jinjiang => _jinjiangContent(chapterUrl),
+      OfficialSite.wenku8 => Wenku8Source.content(chapterUrl),
     };
   }
 
