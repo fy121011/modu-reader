@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 
+import '../performance_preferences.dart';
 import 'book_source.dart';
 import 'book_source_search_scope.dart';
 
@@ -131,6 +132,7 @@ class BookSourceStore extends ChangeNotifier {
   final Map<String, BookSourceSearchStat> _searchStats = {};
   bool _autoPruneFailures = true;
   int _autoPruneStrikes = defaultAutoPruneStrikes;
+  int _searchConcurrency = defaultSearchConcurrency;
   BookSourceSearchScope _searchScope = const BookSourceSearchScope.all();
   BookSourceSearchScope? _changeSourceScope;
   bool _changeSourceCheckAuthor = false;
@@ -164,6 +166,9 @@ class BookSourceStore extends ChangeNotifier {
 
   /// 触发自动清理所需的连续失败次数。
   int get autoPruneStrikes => _autoPruneStrikes;
+
+  /// 书源搜索的并发上限（书源操作里可调，档位见 [searchConcurrencyOptions]）。
+  int get searchConcurrency => _searchConcurrency;
 
   /// 某个书源当前累计的连续失败次数；0 表示上一轮搜索成功。
   int strikesFor(String key) => _failureStrikes[key] ?? 0;
@@ -496,6 +501,16 @@ class BookSourceStore extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> setSearchConcurrency(int value) async {
+    final next = searchConcurrencyOptions.contains(value)
+        ? value
+        : defaultSearchConcurrency;
+    if (_searchConcurrency == next) return;
+    _searchConcurrency = next;
+    await _saveHealth();
+    notifyListeners();
+  }
+
   Future<void> setAutoPruneStrikes(int value) async {
     final next = value.clamp(minAutoPruneStrikes, maxAutoPruneStrikes);
     if (_autoPruneStrikes == next) return;
@@ -615,6 +630,11 @@ class BookSourceStore extends ChangeNotifier {
           maxAutoPruneStrikes,
         );
       }
+      final concurrency = decoded['concurrency'];
+      if (concurrency is num &&
+          searchConcurrencyOptions.contains(concurrency.toInt())) {
+        _searchConcurrency = concurrency.toInt();
+      }
       final rows = decoded['failureStrikes'];
       if (rows is Map) {
         for (final entry in rows.entries) {
@@ -653,6 +673,7 @@ class BookSourceStore extends ChangeNotifier {
       'version': 1,
       'autoPrune': _autoPruneFailures,
       'strikes': _autoPruneStrikes,
+      'concurrency': _searchConcurrency,
       'failureStrikes': _failureStrikes,
       'searchStats': {
         for (final entry in _searchStats.entries) entry.key: entry.value.toJson(),

@@ -1,10 +1,19 @@
 import 'package:flutter/widgets.dart';
 
-/// 书源搜索并发上限的默认值：与原生 `newFixedThreadPool(24)` 对齐。
+/// 三档 worker 分配比例（16:6:2）的基数。基数不随并发档位变化：
+/// `tierWorkerCountsFor` 按它把总并发等比缩放，所以 24 并发仍是 16/6/2，
+/// 48 并发是 32/12/4，96 并发是 64/24/8。
+const int tierWorkerRatioBase = 24;
+
+/// 书源设置里可选的搜索并发档位。
+const List<int> searchConcurrencyOptions = <int>[24, 48, 96];
+
+/// 书源搜索并发上限的默认值。
 ///
-/// 这个值同时是「书架搜索首屏速度」的基准；改它之前先读
-/// [PerformancePreferences.searchConcurrency] 里的说明。
-const int defaultSearchConcurrency = 24;
+/// 1000 个书源在 24 并发下要跑 40 多轮，整轮搜索会拖到几分钟；默认提到 48
+/// （原生线程池同步放宽）后整轮约快一倍，结果集不变。用户可在
+/// 「我的 - 书源 - 书源操作 - 搜索并发」里改。
+const int defaultSearchConcurrency = 48;
 
 /// 低性能档（省电 / 电子墨水）下的搜索并发上限，见
 /// [PerformancePreferences.searchConcurrency] 里取 8 的理由。
@@ -63,8 +72,7 @@ class PerformancePreferences {
 
   /// 书源搜索的并发上限，由性能档位派生。
   ///
-  /// - 默认档 [defaultSearchConcurrency]（24）：与原生
-  ///   `newFixedThreadPool(24)` 严格对齐，改动前就是这个值，行为完全一致。
+  /// - 默认档：不在这里取值，并发由用户在书源设置里选的档位决定。
   /// - 低性能档 [lowTierSearchConcurrency]（8）：同时在飞的网络请求降到 1/3，
   ///   明显降低发热与掉帧，代价是整轮搜索变慢。取 8 而不是 12，是因为
   ///   三档 worker 按 16:6:2 缩放后 8 正好是 5/2/1，三档都还有人干活；

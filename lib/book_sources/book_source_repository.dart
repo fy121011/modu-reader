@@ -34,9 +34,11 @@ class BookSourceRepository extends NovelRepository
     required this.identities,
     this.transport = const BookSourceTransport(),
     this.requestTimeout = const Duration(seconds: 15),
+    this.searchTimeout = const Duration(seconds: 8),
     int? concurrency,
     BookSourceDownloader? downloader,
-  })  : _concurrency = concurrency ?? defaultSearchConcurrency,
+  })  : _userConcurrency = concurrency ?? defaultSearchConcurrency,
+        _concurrency = concurrency ?? defaultSearchConcurrency,
         downloader = downloader ?? BookSourceDownloader();
 
   final BookSourceStore store;
@@ -45,18 +47,46 @@ class BookSourceRepository extends NovelRepository
   final BookSourceDownloader downloader;
   final Duration requestTimeout;
 
-  /// 搜索并发上限。默认 [defaultSearchConcurrency]（24，与原生线程池一致），
-  /// 由 [applyPerformancePreferences] 按性能档位调整；档位不变时值也不变，
-  /// 所以默认档下与改动前完全一致。
+  /// 整轮搜索扇出时单个书源的超时。比 [requestTimeout] 短：一次要跑几十上百个
+  /// 源，一个卡死的源不该占着 worker 等满 15 秒。8 秒与兜底档阈值
+  /// （`_fallbackMaxMillis`）一致，被超时的源下一轮自动排到最后。
+  final Duration searchTimeout;
+
+  /// 生效中的搜索并发：用户档位与低性能档上限取较小者。
   int _concurrency;
   int get concurrency => _concurrency;
 
-  /// 应用性能档位：默认档恢复 24，低性能档降到 8（取舍见
-  /// [PerformancePreferences.searchConcurrency]）。分档调度逻辑本身不受影响，
-  /// 只是 worker 总数按同一比例缩放。
-  void applyPerformancePreferences(PerformancePreferences preferences) {
-    _concurrency = preferences.searchConcurrency;
+  /// 用户在书源设置里选的并发档位。
+  int _userConcurrency;
+
+  /// 低性能档给出的并发上限；默认档为 null（不设上限）。
+  int? _performanceCap;
+
+  void _syncConcurrency() {
+    final cap = _performanceCap;
+    _concurrency = cap == null
+        ? _userConcurrency
+        : math.min(_userConcurrency, cap);
   }
+
+  /// 应用性能档位：低性能档把并发压到 8（取舍见
+  /// [PerformancePreferences.searchConcurrency]），默认档不设上限，并发完全由
+  /// 用户档位决定。分档调度逻辑本身不受影响，只是 worker 总数按同一比例缩放。
+  void applyPerformancePreferences(PerformancePreferences preferences) {
+    _performanceCap = preferences.enabled
+        ? preferences.searchConcurrency
+        : null;
+    _syncConcurrency();
+  }
+
+  void applyUserConcurrency(int value) {
+    if (_userConcurrency == value) return;
+    _userConcurrency = value;
+    _syncConcurrency();
+  }
+
+  /// 每次整轮搜索开始前读一次用户档位，改设置后不必重启。
+  void syncUserConcurrency() => applyUserConcurrency(store.searchConcurrency);
   final Map<int, Novel> _books = {};
   final Map<int, List<NovelChapter>> _chapters = {};
 
@@ -400,6 +430,13 @@ class BookSourceRepository extends NovelRepository
   @override
   Future<void> setAutoPruneStrikes(int value) =>
       store.setAutoPruneStrikes(value);
+
+  @override
+  int get searchConcurrency => store.searchConcurrency;
+
+  @override
+  Future<void> setSearchConcurrency(int value) =>
+      store.setSearchConcurrency(value);
 
   @override
   Future<void> setChangeSourceCheckAuthor(bool value) =>
@@ -769,7 +806,7 @@ class BookSourceRepository extends NovelRepository
   /// [concurrency]），[tierWorkerCountsFor] 按同一比例缩放，默认档 24 时
   /// 结果仍是 16/6/2。
   static const List<int> _tierWorkerRatios = <int>[16, 6, 2];
-  static const int _tierWorkerRatioSum = defaultSearchConcurrency;
+  static const int _tierWorkerRatioSum = tierWorkerRatioBase;
 
   /// 把总并发 [total] 按 [_tierWorkerRatios] 分配成三档 worker 数。
   ///
@@ -872,6 +909,7 @@ class BookSourceRepository extends NovelRepository
     }
     await prepare();
     _requireEngine();
+    syncUserConcurrency();
     final sources = store.enabled
         .where(
           (source) =>
@@ -986,7 +1024,7 @@ class BookSourceRepository extends NovelRepository
           } else {
             result = await transport
                 .search(sourceKey: source.key, keyword: term, page: page)
-                .timeout(requestTimeout);
+                .timeout(searchTimeout);
           }
           if (stopped()) return;
           if (cached == null) {
@@ -1024,7 +1062,7 @@ class BookSourceRepository extends NovelRepository
               elapsed.stop();
               clockBySource[source.key] = math.max(
                 elapsed.elapsedMilliseconds,
-                requestTimeout.inMilliseconds,
+                searchTimeout.inMilliseconds,
               );
             }
           }
@@ -1175,6 +1213,7 @@ class BookSourceRepository extends NovelRepository
     try {
       await prepare();
       _requireEngine();
+      syncUserConcurrency();
     } on Object {
       if (identical(_activeCandidateSearch, run)) {
         _activeCandidateSearch = null;
@@ -1270,7 +1309,7 @@ class BookSourceRepository extends NovelRepository
           } else {
             result = await transport
                 .search(sourceKey: source.key, keyword: term, page: 1)
-                .timeout(requestTimeout);
+                .timeout(searchTimeout);
           }
           if (stopped()) return;
           if (cached == null) {
@@ -1309,7 +1348,7 @@ class BookSourceRepository extends NovelRepository
             elapsed.stop();
             clockBySource[source.key] = math.max(
               elapsed.elapsedMilliseconds,
-              requestTimeout.inMilliseconds,
+              searchTimeout.inMilliseconds,
             );
           }
         } finally {

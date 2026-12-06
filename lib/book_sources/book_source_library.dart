@@ -66,6 +66,10 @@ abstract interface class BookSourceLibrary {
   void acknowledgeAutoPruned();
   Future<void> setAutoPruneFailures(bool value);
   Future<void> setAutoPruneStrikes(int value);
+
+  /// 书源搜索的并发上限（书源操作里可调）。
+  int get searchConcurrency;
+  Future<void> setSearchConcurrency(int value);
   Future<void> cancelSearch();
   String exportSources({Set<String>? keys});
   Future<Novel> switchSource(Novel current, Novel candidate);
