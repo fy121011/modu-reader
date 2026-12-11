@@ -39,7 +39,7 @@ final class NativeLocalToolsPlugin: NSObject, FlutterPlugin, UIDocumentPickerDel
       result(nil)
       return
     }
-    guard ["exportBackup", "importBackup", "shareText", "shareImage", "exportImage", "saveBookImage", "saveImageToGallery"].contains(call.method) else {
+    guard ["exportBackup", "exportFile", "importBackup", "shareText", "shareImage", "exportImage", "saveBookImage", "saveImageToGallery"].contains(call.method) else {
       result(FlutterMethodNotImplemented)
       return
     }
@@ -76,7 +76,14 @@ final class NativeLocalToolsPlugin: NSObject, FlutterPlugin, UIDocumentPickerDel
     io.async {
       do {
         let data: Data, name: String
-        if method == "exportBackup", let text = args["text"] as? String {
+        if method == "exportFile" {
+          guard let typed = args["bytes"] as? FlutterStandardTypedData else {
+            throw BookDocumentFailure(code: "export_input", message: "缺少要导出的文件内容")
+          }
+          let file = try LibraryExportPolicy.file(typed.data, name: args["name"] as? String ?? "")
+          data = file.data
+          name = file.name
+        } else if method == "exportBackup", let text = args["text"] as? String {
           data = try LibraryExportPolicy.backup(text)
           name = args["name"] as? String ?? "文库备份.json"
         } else if let typed = args["bytes"] as? FlutterStandardTypedData {

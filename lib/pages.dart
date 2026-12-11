@@ -101,7 +101,12 @@ import 'network_status.dart';
 import 'novel_feed_controller.dart';
 import 'offline_cache.dart' show formatCacheBytes;
 import 'offline_repository.dart';
+import 'book_export_page.dart';
+import 'bookmark_cards.dart';
 import 'offline_widgets.dart';
+import 'reading_bookmark_card.dart';
+import 'reading_bookmarks.dart';
+import 'reading_bookmarks_page.dart';
 import 'low_performance_page.dart';
 import 'frame_rate_settings.dart';
 import 'reader_catalogue.dart';
@@ -4453,6 +4458,22 @@ class SettingsPage extends StatelessWidget {
       ),
     ),
     const SizedBox(height: 14),
+    FeatureEntry(
+      key: const ValueKey('settings-reading-bookmarks'),
+      title: '书签',
+      subtitle: '深夜、读完与陪伴时刻的书签卡，含款式图鉴',
+      icon: CupertinoIcons.bookmark,
+      onTap: () => pushNovelPage<void>(
+        context,
+        ReadingBookmarksSettingsPage(
+          store: state.readingBookmarks,
+          reduceMotion: state.reduceMotion,
+        ),
+        reduceMotion: state.reduceMotion,
+        slot: ('settings', 'reading-bookmarks'),
+      ),
+    ),
+    const SizedBox(height: 14),
     ContentPanel(
       child: Column(
         children: [
@@ -7848,6 +7869,14 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
               icon: CupertinoIcons.cloud_download,
               onPressed: () => Navigator.pop(menu, 'cache'),
             ),
+          if (online && offline != null && novel.chapters.isNotEmpty)
+            GlassMenuItem(
+              key: const ValueKey('detail-export'),
+              order: 2,
+              label: '导出整书',
+              icon: CupertinoIcons.square_arrow_up,
+              onPressed: () => Navigator.pop(menu, 'export'),
+            ),
           if (online && offline != null && (saved != null || caching))
             GlassMenuItem(
               key: const ValueKey('detail-clear-cache'),
@@ -7967,6 +7996,8 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
         await _refreshDetail();
       case 'cache':
         await _openCache();
+      case 'export':
+        await _openExport();
       case 'clear':
         await _clearCache();
       case 'source':
@@ -7996,6 +8027,24 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
       case 'top':
         _scrollToTop();
     }
+  }
+
+  Future<void> _openExport() async {
+    final offline = repository is OfflineNovelRepository
+        ? repository as OfflineNovelRepository
+        : null;
+    if (offline == null || !mounted) return;
+    await pushNovelPage<void>(
+      context,
+      BookExportPage(
+        repository: offline,
+        novel: novel,
+        state: state,
+        localBooks: offline.local,
+        reduceMotion: _reduceMotion,
+      ),
+      reduceMotion: _reduceMotion,
+    );
   }
 
   BookSource? _bookSourceFor(String key) {
@@ -9863,6 +9912,7 @@ class _ReaderPageState extends State<ReaderPage>
   bool _sourceChanged = false;
   late ReadingActivitySession _readingActivity;
   late VerifiedReadingSession _verifiedReading;
+  int _companySeconds = 0;
   (int, int)? _pageAdvanceOrigin;
   double? _scrollAdvanceOrigin;
   bool _showingMoment = false;
@@ -9976,11 +10026,56 @@ class _ReaderPageState extends State<ReaderPage>
         );
         rethrow;
       }
+      final bookmarks = widget.state.readingBookmarks;
+      if (bookmarks.preferences.allows(BookmarkCardGroup.finish) &&
+          math.Random().nextBool()) {
+        final earned = await bookmarks.drawForFinish(
+          bookTitle: book.title,
+          at: completedAt,
+        );
+        if (earned != null) {
+          // 这次展示书签，读完留念留到下一次自然时机。
+          await widget.state.readingMoments.takePending();
+          if (!mounted || !context.mounted) return;
+          await showBookmarkCardSheet(
+            context,
+            earned: earned,
+            customLine: bookmarks.preferences.customLine,
+            reduceMotion: widget.state.reduceMotion,
+          );
+          return;
+        }
+      }
       await _presentReadingMoment();
     } catch (_) {
       if (mounted) showNovelFeedback(context, '阅读纪念暂未保存，请稍后重试');
     } finally {
       _completionPending = false;
+    }
+  }
+
+  /// 连续阅读满 60 分钟抽一张陪伴书签，每天最多一次。
+  void _onVerifiedInterval(Duration duration) {
+    _companySeconds += duration.inSeconds;
+    if (_companySeconds < bookmarkCompanySeconds) return;
+    _companySeconds = 0;
+    unawaited(_presentCompanyBookmark());
+  }
+
+  Future<void> _presentCompanyBookmark() async {
+    if (!mounted || _showingMoment) return;
+    final bookmarks = widget.state.readingBookmarks;
+    try {
+      final earned = await bookmarks.drawForCompany(DateTime.now());
+      if (earned == null || !mounted || _showingMoment) return;
+      await showBookmarkCardSheet(
+        context,
+        earned: earned,
+        customLine: bookmarks.preferences.customLine,
+        reduceMotion: widget.state.reduceMotion,
+      );
+    } catch (_) {
+      // 书签没抽到或没弹出来，不影响阅读。
     }
   }
 
@@ -10531,6 +10626,7 @@ class _ReaderPageState extends State<ReaderPage>
       store: widget.state.readingMoments,
       bookId: widget.novel.id,
       elapsed: widget.verifiedReadingElapsed,
+      onConfirmed: _onVerifiedInterval,
     );
     _selection.addListener(_syncReadingActivity);
     _activityAttached = true;
@@ -10599,6 +10695,7 @@ class _ReaderPageState extends State<ReaderPage>
         store: widget.state.readingMoments,
         bookId: widget.novel.id,
         elapsed: widget.verifiedReadingElapsed,
+        onConfirmed: _onVerifiedInterval,
       );
       _syncReadingActivity();
       _releaseReadingPosition();

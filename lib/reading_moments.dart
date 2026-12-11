@@ -652,6 +652,7 @@ class VerifiedReadingSession {
     Duration Function()? elapsed,
     this.idleWindow = const Duration(seconds: 180),
     this.minimumDwell = const Duration(seconds: 2),
+    this.onConfirmed,
   }) : _now = now ?? DateTime.now {
     _elapsed = elapsed ?? (() => _clock.elapsed);
     _clock.start();
@@ -660,6 +661,9 @@ class VerifiedReadingSession {
   final ReadingMomentsStore store;
   final int bookId;
   final Duration idleWindow, minimumDwell;
+
+  /// 每一段确认下来的阅读时长都会回调一次，供陪伴书签累计连续阅读时间。
+  final void Function(Duration duration)? onConfirmed;
   final DateTime Function() _now;
   final Stopwatch _clock = Stopwatch();
   late final Duration Function() _elapsed;
@@ -801,6 +805,7 @@ class VerifiedReadingSession {
   }
 
   void _record(DateTime wall, Duration duration) {
+    onConfirmed?.call(duration);
     _writes = _writes
         .then(
           (_) => store.recordVerifiedInterval(

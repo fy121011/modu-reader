@@ -21,7 +21,8 @@ import androidx.core.content.FileProvider
 /** Explicit document/folder/share actions; never touches the Wenku8 bridge/session. */
 class LocalTools(private val activity: Activity) : MethodChannel.MethodCallHandler {
     private val io = Executors.newSingleThreadExecutor()
-    private data class Pending(val result: MethodChannel.Result, val export: String?, val legacy: Boolean = false)
+    private data class Pending(val result: MethodChannel.Result, val export: String?, val legacy: Boolean = false,
+        val bytes: ByteArray? = null)
     private var pending: Pending? = null
     private var pendingShare: MethodChannel.Result? = null
     private var galleryAwaitingPermission: BookImageStore.Image? = null
@@ -30,6 +31,7 @@ class LocalTools(private val activity: Activity) : MethodChannel.MethodCallHandl
         private const val REQUEST = 8019
         private const val GALLERY_PERMISSION_REQUEST = 8022
         private const val MAX_BYTES = 4 * 1024 * 1024
+        private const val EXPORT_MAX_BYTES = 128 * 1024 * 1024
     }
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
@@ -157,6 +159,38 @@ class LocalTools(private val activity: Activity) : MethodChannel.MethodCallHandl
                     result.error("picker", "Document picker could not open", null)
                 }
             }
+            "exportFile" -> {
+                if (pending != null || pendingShare != null || closed) {
+                    result.error("busy", "A document operation is already active", null)
+                    return
+                }
+                val bytes = call.argument<ByteArray>("bytes")
+                val rawName = call.argument<String>("name")
+                if (bytes == null || bytes.isEmpty() || rawName == null || rawName.isBlank()) {
+                    result.error("export_input", "缺少要导出的文件内容或文件名", null)
+                    return
+                }
+                if (bytes.size > EXPORT_MAX_BYTES) {
+                    result.error("export_size", "导出文件超过 128 MiB 上限", null)
+                    return
+                }
+                val name = rawName
+                val mime = call.argument<String>("mime")?.takeIf { it.isNotBlank() } ?: exportMime(name)
+                val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = mime
+                    putExtra(Intent.EXTRA_TITLE, name)
+                }
+                pending = Pending(result, null, false, bytes)
+                try {
+                    @Suppress("DEPRECATION")
+                    activity.startActivityForResult(intent, REQUEST)
+                } catch (_: Exception) {
+                    pending = null
+                    result.error("picker", "Document picker could not open", null)
+                }
+            }
             else -> result.notImplemented()
         }
     }
@@ -192,19 +226,34 @@ class LocalTools(private val activity: Activity) : MethodChannel.MethodCallHandl
         }
     }
 
+    /** MIME type for whole-book exports; unknown extensions fall back to binary. */
+    private fun exportMime(name: String): String = when (name.substringAfterLast('.', "").lowercase()) {
+        "epub" -> "application/epub+zip"
+        "txt" -> "text/plain"
+        "pdf" -> "application/pdf"
+        else -> "application/octet-stream"
+    }
+
     fun onActivityResult(request: Int, code: Int, data: Intent?): Boolean {
         if (request != REQUEST) return false
         val operation = pending ?: return true
         val uri = data?.data
         if (code != Activity.RESULT_OK || uri == null) {
             pending = null
-            operation.result.success(if (operation.export == null) null else false)
+            operation.result.success(if (operation.export == null && operation.bytes == null) null else false)
             return true
         }
         io.execute {
             try {
                 val response: Any = if (operation.legacy) {
                     readLegacyTree(uri)
+                } else if (operation.bytes != null) {
+                    val payload = operation.bytes
+                    activity.contentResolver.openOutputStream(uri, "wt")?.use { output ->
+                        output.write(payload)
+                        output.flush()
+                    } ?: throw IllegalStateException("Document is not writable")
+                    true
                 } else if (operation.export != null) {
                     activity.contentResolver.openOutputStream(uri, "wt")?.use { output ->
                         output.write(operation.export.toByteArray(Charsets.UTF_8))
@@ -241,6 +290,8 @@ class LocalTools(private val activity: Activity) : MethodChannel.MethodCallHandl
                                 if (error is LegacyRecordException) error.message else "无法读取所选目录，请重新选择并允许文件访问",
                                 null,
                             )
+                        } else if (operation.bytes != null) {
+                            operation.result.error("export_write", "文件未写入所选位置，请重试", null)
                         } else operation.result.error("document", "Document read or write failed", null)
                     }
                 }

@@ -54,6 +54,7 @@ import 'reading_widget_settings_page.dart';
 import 'bookmark_library_page.dart';
 import 'reading_statistics_page.dart';
 import 'reading_moments_ui.dart';
+import 'reading_bookmark_card.dart';
 
 Future<void> main() async {
   final binding = WidgetsFlutterBinding.ensureInitialized();
@@ -261,8 +262,38 @@ class _NovelAppState extends State<NovelApp> with WidgetsBindingObserver {
         setState(() => _startupWidgetReady = true);
         _queueStartupReading();
         _queueReadingWidgetRoute();
+        _queueDailyBookmark();
       }
     }
+  }
+
+  /// 每天首次打开 App：先看陪伴书签，再看深夜书签，各自每天最多一次。
+  void _queueDailyBookmark() {
+    if (!mounted) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted) return;
+      final lifecycle = WidgetsBinding.instance.lifecycleState;
+      if (lifecycle != null && lifecycle != AppLifecycleState.resumed) return;
+      if (_navigator.currentState?.overlay?.context == null) return;
+      final bookmarks = state.readingBookmarks;
+      try {
+        final now = DateTime.now();
+        final earned =
+            await bookmarks.drawForCompany(now) ??
+            await bookmarks.drawForNight(now);
+        if (earned == null || !mounted) return;
+        final target = _navigator.currentState?.overlay?.context;
+        if (target == null || !target.mounted) return;
+        await showBookmarkCardSheet(
+          target,
+          earned: earned,
+          customLine: bookmarks.preferences.customLine,
+          reduceMotion: state.effectiveReduceMotion,
+        );
+      } catch (_) {
+        // 书签没抽到或没弹出来，不影响正常启动。
+      }
+    });
   }
 
   void _readingWidgetRequested(String destination) {

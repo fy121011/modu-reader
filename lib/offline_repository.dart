@@ -293,6 +293,19 @@ class OfflineNovelRepository extends FrameChangeNotifier
     );
   }
 
+  /// 导出用：优先读缓存里的图片，缺失时联网抓取，不写回缓存。
+  Future<Uint8List?> imageForExport(String url) async {
+    if (url.isEmpty) return null;
+    final cached = await cache.readIllustration(url);
+    if (cached != null) return cached;
+    if (offline) return null;
+    try {
+      return await _illustrationRequest(url);
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<Novel?> cachedBook(int id) async {
     if (isLocalBook(id)) return local?.book(id);
     final book = cache.book(id)?.novel ?? await cache.readBook(id);

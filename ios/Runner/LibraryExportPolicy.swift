@@ -6,10 +6,16 @@ struct LibraryImageExport {
   let name: String
 }
 
+struct LibraryFileExport {
+  let data: Data
+  let name: String
+}
+
 /// Match the existing backup/excerpt/original-image limits. Metadata probing
 /// does not allocate decoded full-size bitmaps or recompress original images.
 enum LibraryExportPolicy {
   static let backupLimit = 4 * 1024 * 1024
+  static let fileLimit = 128 * 1024 * 1024
 
   static func backup(_ text: String) throws -> Data {
     let bytes = Data(text.utf8)
@@ -17,6 +23,22 @@ enum LibraryExportPolicy {
       throw BookDocumentFailure(code: "backup_size", message: "备份超过 4 MiB，请减少本地记录后重试")
     }
     return bytes
+  }
+
+  /// Whole-book export: caller supplied bytes and file name. Unlike
+  /// `image(_:name:original:)` the payload is never probed or decoded.
+  static func file(_ data: Data, name: String) throws -> LibraryFileExport {
+    guard !data.isEmpty else {
+      throw BookDocumentFailure(code: "export_input", message: "缺少要导出的文件内容")
+    }
+    guard data.count <= fileLimit else {
+      throw BookDocumentFailure(code: "export_size", message: "导出文件超过 128 MiB 上限")
+    }
+    let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else {
+      throw BookDocumentFailure(code: "export_input", message: "缺少导出文件名")
+    }
+    return LibraryFileExport(data: data, name: trimmed)
   }
 
   static func image(_ data: Data, name: String, original: Bool) throws -> LibraryImageExport {

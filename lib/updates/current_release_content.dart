@@ -76,6 +76,34 @@ const _searchConcurrency =
     '卡死的书源不再占着名额等满超时，1000 个书源整轮搜索约快一倍。'
     '提高并发不改变结果集；超时缩短后，单次响应超过 8 秒的书源这一轮会被跳过，下一轮自动排到最后重试。'
     '并发档位可在「我的 - 书源 - 书源操作 - 搜索并发」里选 24 / 48 / 96。';
+const _bookExport =
+    '书籍详情页右上角菜单新增「导出整书」（在线且已有目录的书可见）：可选 EPUB 或 TXT，'
+    '章节范围自选（起始章 / 结束章），未缓存的章节会先联网补抓再导出；导出过程显示进度，可随时取消。';
+const _bookExportContent =
+    '导出内容可按需开关：插图（EPUB 嵌图，TXT 只写「[插图]」占位）、封面、文件开头的目录，'
+    '以及把这本书在所选章节里的书签、划线与摘录附在文件末尾。';
+const _bookExportDestination =
+    '导出有两个落点：「保存到文件」走系统文件选择器，自己挑位置；'
+    '「加入本地书库」直接写进本地书籍，回书架就能打开。';
+const _bookmarkCards =
+    '新增书签卡，共 24 款，分「深夜」8 款、「读完」10 款、「陪伴」6 款。'
+    '深夜款每晚最多一张，开始时间可在 18–23 点间调（默认 23 点，到次日凌晨 5 点前都算同一晚）；'
+    '读完款在读完一本书时抽取，与现有「读完留念」随机二选一；'
+    '陪伴款在每天首次打开 App 或连续阅读满 60 分钟时抽取，每天最多一张。';
+const _bookmarkCollection =
+    '抽卡优先补齐图鉴里还没点亮的款式，抽完一轮后回到随机；落款每次随机「阜羊」或「肥羊」。'
+    '可自写一句文案（最多 30 字）替换主文案，款式自带文案保留。';
+const _bookmarkSettings =
+    '书签卡可保存成图片或分享；「我的 - 设置 - 书签」里可总开关、分组开关、调深夜时间、写自写文案，'
+    '并查看款式图鉴（抽到的点亮，没抽到的留白）。书签数据随备份一起保存与恢复。';
+const _release113Changes = [
+  _bookExport,
+  _bookExportContent,
+  _bookExportDestination,
+  _bookmarkCards,
+  _bookmarkCollection,
+  _bookmarkSettings,
+];
 const _release112Changes = [
   _wenku8Site,
   _wenku8Ranking,
@@ -133,7 +161,16 @@ $releaseRightsNotice
 
 **$currentReleaseSourcePolicy**
 
-### 本次更新（1.1.2）
+### 本次更新（1.1.3）
+
+- $_bookExport
+- $_bookExportContent
+- $_bookExportDestination
+- $_bookmarkCards
+- $_bookmarkCollection
+- $_bookmarkSettings
+
+### 上一版（1.1.2）
 
 - $_wenku8Site
 - $_wenku8Ranking
@@ -141,17 +178,11 @@ $releaseRightsNotice
 - $_wenku8Stability
 - $_searchConcurrency
 
-### 上一版（1.1.1）
+### 更早（1.1.1）
 
 - $_cacheQuota
 - $_recallIndex
 - $_artCleanup
-
-### 更早（1.1.0）
-
-- $_perfConcurrency
-- $_testHarness
-- $_docsAndChangelog
 
 ### 功能一览（沿用 1.0.8）
 
@@ -178,6 +209,7 @@ const currentReleaseNotes = publicReleaseNotes;
 const currentReleaseSummary = [
   releaseFreeNotice,
   currentReleaseSourcePolicy,
+  ..._release113Changes,
   ..._release112Changes,
   ..._release111Changes,
   ..._maintenanceChanges,
@@ -185,7 +217,15 @@ const currentReleaseSummary = [
   releaseMaintenanceNotice,
 ];
 const currentReleaseSections = [
-  ReleaseSection('1.1.2 本次更新', [
+  ReleaseSection('1.1.3 本次更新', [
+    ..._release113Changes,
+    releaseMaintenanceNotice,
+    _androidInstall,
+    _iosInstall,
+    _harmonyInstall,
+    _backup,
+  ]),
+  ReleaseSection('1.1.2 上一版', [
     ..._release112Changes,
     releaseMaintenanceNotice,
     _androidInstall,
@@ -193,7 +233,7 @@ const currentReleaseSections = [
     _harmonyInstall,
     _backup,
   ]),
-  ReleaseSection('1.1.1 上一版', [
+  ReleaseSection('1.1.1 更早', [
     ..._release111Changes,
     releaseMaintenanceNotice,
     _androidInstall,

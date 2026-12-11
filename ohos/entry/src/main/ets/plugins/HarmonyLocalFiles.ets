@@ -46,7 +46,7 @@ export default class HarmonyLocalFiles {
   constructor(context: common.UIAbilityContext, galleryAuthorizations: GallerySaveAuthorizations) {
     this.context = context; this.galleryAuthorizations = galleryAuthorizations;
   }
-  supports(method: string): boolean { return ['exportBackup', 'importBackup', 'shareText', 'shareImage', 'exportImage', 'saveBookImage', 'saveImageToGallery'].includes(method); }
+  supports(method: string): boolean { return ['exportBackup', 'exportFile', 'importBackup', 'shareText', 'shareImage', 'exportImage', 'saveBookImage', 'saveImageToGallery'].includes(method); }
   async handle(call: MethodCall, result: MethodResult): Promise<void> {
     if (this.busy) { result.error('document_busy', '请先完成当前文件或分享操作', null); return; }
     this.busy = true;
@@ -58,7 +58,13 @@ export default class HarmonyLocalFiles {
         await this.share(new systemShare.SharedData({ utd: 'general.plain-text', content: text })); result.success(null); return;
       }
       let bytes: Uint8Array; let name: string;
-      if (call.method === 'exportBackup') {
+      if (call.method === 'exportFile') {
+        const data = call.argument('bytes') as Uint8Array;
+        if (!(data instanceof Uint8Array) || !data.length) { result.error('export_input', '缺少要导出的文件内容', null); return; }
+        if (data.length > 134217728) { result.error('export_size', '导出文件超过 128 MiB 上限', null); return; }
+        const rawName = call.argument('name') as string;
+        bytes = data; name = exportFileName(typeof rawName === 'string' ? rawName : '', '导出书籍');
+      } else if (call.method === 'exportBackup') {
         const text = call.argument('text') as string;
         if (typeof text !== 'string') { throw new Error('缺少备份内容'); }
         bytes = exportBackupBytes(text); name = exportFileName(call.argument('name') as string || '', '文库备份.json');
@@ -87,7 +93,8 @@ export default class HarmonyLocalFiles {
       await this.write(destinations[0], bytes, false); result.success(true);
     } catch (error) {
       const code = (error as BusinessError).code;
-      result.error(error instanceof GallerySaveFailure ? error.code : 'local_document', (error as Error).message || '文件操作未完成，请重试',
+      const failure = error instanceof GallerySaveFailure ? error.code : call.method === 'exportFile' ? 'export_write' : 'local_document';
+      result.error(failure, (error as Error).message || '文件操作未完成，请重试',
         new Map<string, string>([['stage', 'ohos_local_tools'], ['operation', call.method], ['code', String(code ?? '')]]));
     } finally { this.busy = false; }
   }

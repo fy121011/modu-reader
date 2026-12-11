@@ -36,6 +36,7 @@ import 'discovery_shelf_query.dart';
 import 'reader_underline.dart';
 import 'reader_annotation_range.dart';
 import 'reading_activity.dart';
+import 'reading_bookmarks.dart';
 import 'reading_moments.dart';
 import 'pending_book.dart';
 import 'book_overrides.dart';
@@ -339,6 +340,15 @@ class LibraryState extends ChangeNotifier {
     } on FormatException {
       readingMoments = ReadingMomentsStore(persist: _persistReadingMoments);
     }
+    final bookmarks = _prefs.get(ReadingBookmarkStore.preferenceKey);
+    try {
+      readingBookmarks = ReadingBookmarkStore(
+        record: bookmarks is String ? bookmarks : null,
+        persist: _persistReadingBookmarks,
+      );
+    } on FormatException {
+      readingBookmarks = ReadingBookmarkStore(persist: _persistReadingBookmarks);
+    }
     _shelf.addAll(
       _preferenceStrings(_prefs.get('shelf'))
           .map(int.tryParse)
@@ -624,6 +634,9 @@ class LibraryState extends ChangeNotifier {
 
   /// Verified reading and durable milestones; independent of foreground totals.
   late final ReadingMomentsStore readingMoments;
+
+  /// 三组书签的抽卡、收藏与设置。
+  late final ReadingBookmarkStore readingBookmarks;
   final UserFontStore fonts;
   final ReaderBackgroundStore backgrounds;
   final PalettePlatform palettePlatform;
@@ -1884,6 +1897,17 @@ class LibraryState extends ChangeNotifier {
         _prefs,
         ReadingMomentsStore.preferenceKey,
         readingMoments.encode(),
+      ),
+    );
+  }
+
+  Future<void> _persistReadingBookmarks() async {
+    if (_restoreBarrier case final barrier?) await barrier.future;
+    await _queuePositionWrite(
+      () => writeLibraryPreference(
+        _prefs,
+        ReadingBookmarkStore.preferenceKey,
+        readingBookmarks.encode(),
       ),
     );
   }
@@ -3680,6 +3704,7 @@ class LibraryState extends ChangeNotifier {
       ReadingActivityStore.preferenceKey: readingActivity.encode(),
     if (includeReadingActivity)
       ReadingMomentsStore.preferenceKey: readingMoments.encode(),
+    ReadingBookmarkStore.preferenceKey: readingBookmarks.encode(),
     for (final entry in _bookReaderStyles.entries)
       '$bookReaderStylePrefix${entry.key}': jsonEncode(entry.value.toJson()),
     for (final entry in _illustrations.entries)
@@ -3860,10 +3885,18 @@ class LibraryState extends ChangeNotifier {
         };
         final incomingActivity = records[ReadingActivityStore.preferenceKey];
         final incomingMoments = records[ReadingMomentsStore.preferenceKey];
+        final incomingBookmarks = records[ReadingBookmarkStore.preferenceKey];
         if (incomingMoments is String) {
           changed[ReadingMomentsStore.preferenceKey] = readingMoments
               .mergedRecord(
                 incomingMoments,
+                importPreferences: importPreferences,
+              );
+        }
+        if (incomingBookmarks is String) {
+          changed[ReadingBookmarkStore.preferenceKey] = readingBookmarks
+              .mergedRecord(
+                incomingBookmarks,
                 importPreferences: importPreferences,
               );
         }
@@ -4103,6 +4136,13 @@ class LibraryState extends ChangeNotifier {
         if (incomingMoments is String) {
           await readingMoments.mergeRecord(
             incomingMoments,
+            persist: false,
+            importPreferences: importPreferences,
+          );
+        }
+        if (incomingBookmarks is String) {
+          await readingBookmarks.mergeRecord(
+            incomingBookmarks,
             persist: false,
             importPreferences: importPreferences,
           );
@@ -4418,6 +4458,7 @@ class LibraryState extends ChangeNotifier {
     _disposed = true;
     readingActivity.dispose();
     readingMoments.dispose();
+    readingBookmarks.dispose();
     _appearance.dispose();
     _application.dispose();
     _glassChanges.dispose();

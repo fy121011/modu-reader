@@ -28,6 +28,18 @@ abstract final class LocalPlatform {
         'name': name,
       }) ??
       false;
+  /// 把二进制文件交给系统文件选择器保存；用户取消返回 false。
+  static Future<bool> exportFile(
+    Uint8List bytes,
+    String name, {
+    String mime = 'application/octet-stream',
+  }) async =>
+      await channel.invokeMethod<bool>('exportFile', {
+        'bytes': bytes,
+        'name': name,
+        'mime': mime,
+      }) ??
+      false;
   static Future<String?> importBackup() =>
       channel.invokeMethod<String>('importBackup');
   static Future<Map<Object?, Object?>?> importLegacyData() =>
