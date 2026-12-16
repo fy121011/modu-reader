@@ -27,14 +27,14 @@ class BookSourceRepository extends NovelRepository
     implements BookSourceLibrary {
   /// 内置榜单来源的规则版本；修改 [assets/book_sources/builtin_sources.json]
   /// 后需要递增，已写入旧版本的用户才会重新导入。
-  static const builtinSourcesVersion = 5;
+  static const builtinSourcesVersion = 6;
 
   BookSourceRepository({
     required this.store,
     required this.identities,
     this.transport = const BookSourceTransport(),
     this.requestTimeout = const Duration(seconds: 15),
-    this.searchTimeout = const Duration(seconds: 8),
+    this.searchTimeout = const Duration(seconds: 5),
     int? concurrency,
     BookSourceDownloader? downloader,
   })  : _userConcurrency = concurrency ?? defaultSearchConcurrency,
@@ -48,8 +48,8 @@ class BookSourceRepository extends NovelRepository
   final Duration requestTimeout;
 
   /// 整轮搜索扇出时单个书源的超时。比 [requestTimeout] 短：一次要跑几十上百个
-  /// 源，一个卡死的源不该占着 worker 等满 15 秒。8 秒与兜底档阈值
-  /// （`_fallbackMaxMillis`）一致，被超时的源下一轮自动排到最后。
+  /// 源，一个卡死的源不该占着 worker 等满 15 秒。5 秒已经足够正经书源返回，
+  /// 卡过 5 秒的源直接判超时并计入健康记录，连续超时会被自动清理。
   final Duration searchTimeout;
 
   /// 生效中的搜索并发：用户档位与低性能档上限取较小者。
@@ -161,6 +161,8 @@ class BookSourceRepository extends NovelRepository
   Future<void>? _preparing;
   Object? _activeSearch;
   Object? _activeCandidateSearch;
+  VoidCallback? _activeSearchCancel;
+  VoidCallback? _activeCandidateCancel;
 
   @override
   Listenable get changes => store;
@@ -244,9 +246,12 @@ class BookSourceRepository extends NovelRepository
       _engineAvailable = await transport.available();
       _prepareError = null;
       if (_engineAvailable) {
-        for (final source in store.sources.where(
-          (source) => source.supported,
-        )) {
+        final supported = store.sources
+            .where((source) => source.supported)
+            .toList(growable: false);
+        // 逐个注册：书源注册是独立的 MethodChannel 调用，串行可避免书源较多时
+        // 并发注册挤占原生线程池、导致其余请求排队超时。
+        for (final source in supported) {
           try {
             await transport.upsertSource(source);
           } on Object catch (error) {
@@ -341,19 +346,24 @@ class BookSourceRepository extends NovelRepository
   @override
   ValueListenable<List<String>> get autoPrunedSources => _autoPruned;
 
-  /// 记录一轮搜索的书源健康度；连续失败到阈值的会被移除。
+  /// 记录书源健康度；连续失败或连续慢源达到阈值的会被移除。
+  ///
+  /// [slow] 是本轮成功响应但很慢且 0 命中的源：连续多轮如此同样算失效源。
   Future<void> _noteHealth({
     required Iterable<String> succeeded,
     required Iterable<String> failed,
+    Iterable<String> slow = const <String>[],
   }) async {
     final watched = failed.toSet();
+    final slowWatched = slow.toSet();
     final names = <String, String>{
-      for (final key in watched)
+      for (final key in {...watched, ...slowWatched})
         if (store.source(key) case final source?) key: source.name,
     };
     final pruned = await store.noteSearchHealth(
       succeeded: succeeded,
       failed: watched,
+      slow: slowWatched,
     );
     if (pruned.isEmpty) return;
     for (final key in pruned) {
@@ -402,6 +412,10 @@ class BookSourceRepository extends NovelRepository
   @override
   Future<void> setSearchScope(BookSourceSearchScope scope) async {
     await store.setSearchScope(scope);
+    _activeSearchCancel?.call();
+    _activeSearchCancel = null;
+    _activeCandidateCancel?.call();
+    _activeCandidateCancel = null;
     _activeSearch = Object();
     _activeCandidateSearch = Object();
     try {
@@ -422,6 +436,8 @@ class BookSourceRepository extends NovelRepository
   int get autoPruneStrikes => store.autoPruneStrikes;
   @override
   int strikesFor(String key) => store.strikesFor(key);
+  @override
+  int slowStrikesFor(String key) => store.slowStrikesFor(key);
   @override
   void acknowledgeAutoPruned() => _autoPruned.value = const <String>[];
   @override
@@ -683,6 +699,106 @@ class BookSourceRepository extends NovelRepository
   }
 
   @override
+  Future<BookSourceProbeResult> probeTextSource(
+    BookSource source,
+    String keyword, {
+    Duration timeout = const Duration(seconds: 3),
+    bool Function()? cancelled,
+    void Function(String)? onStage,
+  }) async {
+    if (cancelled?.call() == true) {
+      return const BookSourceProbeResult(
+        status: BookSourceProbeStatus.failed,
+        millis: 0,
+        message: '已取消',
+      );
+    }
+    if (source.type != 0 || !source.canSearch) {
+      return const BookSourceProbeResult(
+        status: BookSourceProbeStatus.failed,
+        millis: 0,
+        message: '未配置搜索地址',
+      );
+    }
+    final term = source.checkKeyword(keyword);
+    if (term.isEmpty) {
+      return const BookSourceProbeResult(
+        status: BookSourceProbeStatus.failed,
+        millis: 0,
+        message: '缺少校验关键词',
+      );
+    }
+    final watch = Stopwatch()..start();
+    try {
+      await prepare();
+      if (cancelled?.call() == true) {
+        return BookSourceProbeResult(
+          status: BookSourceProbeStatus.failed,
+          millis: watch.elapsedMilliseconds,
+          message: '已取消',
+        );
+      }
+      _requireEngine();
+      onStage?.call('搜索');
+      final page = await transport
+          .search(sourceKey: source.key, keyword: term, page: 1)
+          .timeout(timeout);
+      watch.stop();
+      final millis = watch.elapsedMilliseconds;
+      if (cancelled?.call() == true) {
+        return BookSourceProbeResult(
+          status: BookSourceProbeStatus.failed,
+          millis: millis,
+          message: '已取消',
+        );
+      }
+      if (page.items.isEmpty) {
+        return BookSourceProbeResult(
+          status: BookSourceProbeStatus.failed,
+          millis: millis,
+          message: '搜索无结果',
+        );
+      }
+      if (millis > timeout.inMilliseconds) {
+        return BookSourceProbeResult(
+          status: BookSourceProbeStatus.timeout,
+          millis: millis,
+          message: '响应超过 ${timeout.inMilliseconds} ms',
+        );
+      }
+      if (millis > slowSourceMillis) {
+        return BookSourceProbeResult(
+          status: BookSourceProbeStatus.slow,
+          millis: millis,
+          message: '命中 ${page.items.length} 本，但响应慢',
+        );
+      }
+      return BookSourceProbeResult(
+        status: BookSourceProbeStatus.ok,
+        millis: millis,
+        message: '命中 ${page.items.length} 本',
+      );
+    } on TimeoutException {
+      watch.stop();
+      return BookSourceProbeResult(
+        status: BookSourceProbeStatus.timeout,
+        millis: watch.elapsedMilliseconds,
+        message: '请求超时',
+      );
+    } on Object catch (error) {
+      watch.stop();
+      final message = switch (error) {
+        FormatException() => error.message,
+        PlatformException() => error.message ?? error.code,
+        _ => error.toString(),
+      };
+      return BookSourceProbeResult(
+        status: BookSourceProbeStatus.failed,
+        millis: watch.elapsedMilliseconds,
+        message: message,
+      );
+    }
+  }  @override
   Future<Novel?> importBookReference({
     required String sourceKey,
     String sourceName = '',
@@ -780,6 +896,8 @@ class BookSourceRepository extends NovelRepository
   @override
   Future<void> cancelSearch() async {
     _activeSearch = null;
+    _activeSearchCancel?.call();
+    _activeSearchCancel = null;
     try {
       await transport.cancelSearches();
     } on Object {
@@ -791,8 +909,12 @@ class BookSourceRepository extends NovelRepository
   /// 三档调度的判定阈值。
   static const double _priorityMinHitRate = 0.3;
   static const int _priorityMaxMillis = 3000;
-  static const int _fallbackMaxMillis = 8000;
+  static const int _fallbackMaxMillis = 4000;
   static const int _fallbackMinRuns = 5;
+
+  /// 单源搜索耗时超过这个值且 0 命中，就记作一轮「慢源」；
+  /// 连续多轮慢源会被自动清理（阈值与连续失败共用）。
+  static const int slowSourceMillis = 4000;
 
   /// 三档 worker 的分配比例 16:6:2（合计 24）。
   ///
@@ -872,7 +994,7 @@ class BookSourceRepository extends NovelRepository
     // 没有样本的新书源走中档：首次使用（导入完就搜）的行为与改动前完全一致，
     // 不会因为「还没数据」就被一上来降级。
     if (!stat.hasSample) return 1;
-    // 跑够次数却一次没命中，或者慢到 8 秒以上，就别占前两档的位置了。
+    // 跑够次数却一次没命中，或者慢到 4 秒以上，就别占前两档的位置了。
     if (stat.searchHits <= 0 && stat.searchRuns >= _fallbackMinRuns) return 2;
     if (stat.avgMillis > _fallbackMaxMillis) return 2;
     if (stat.hitRate >= _priorityMinHitRate &&
@@ -903,6 +1025,8 @@ class BookSourceRepository extends NovelRepository
     if (term.isEmpty) {
       // Opening search shows saved history or recommendations. Do not fan out
       // an empty keyword across every enabled source.
+      _activeSearchCancel?.call();
+      _activeSearchCancel = null;
       _activeSearch = Object();
       await transport.cancelSearches();
       return NovelPage(items: const [], page: page, totalPages: page);
@@ -937,6 +1061,9 @@ class BookSourceRepository extends NovelRepository
       math.min(ordered.length, _concurrency),
     );
     final run = Object();
+    // 上一轮搜索若还在等待，立即结束它的 done，避免新搜索先等旧轮超时。
+    _activeSearchCancel?.call();
+    _activeSearchCancel = null;
     _activeSearch = run;
     await transport.cancelSearches();
     if (!identical(_activeSearch, run)) {
@@ -946,14 +1073,74 @@ class BookSourceRepository extends NovelRepository
     // 队列按档位优先级取源，worker 按 [_tierWorkerCounts] 分档。
     final tiers = _tierSources(ordered, store.statsFor);
     final clockBySource = <String, int>{};
-    final okKeys = <String>{};
-    final hitKeys = <String>{};
-    final failedKeys = <String>{};
     final found = <int, Novel>{};
     final failures = <String, Object>{};
     var hasMore = false;
     final done = Completer<void>();
     var completed = 0;
+
+    // 按源即时记账：每个源一结束就把成功/失败/耗时/是否超时写进健康记录，
+    // 中途停止也不会丢掉已经跑完的那部分。攒够一小批或超过 300ms 再落盘，
+    // 避免 900 多个书源每个都写一次 source_health.json。
+    final pendingClocks = <String, int>{};
+    final pendingScheduled = <String>[];
+    final pendingHits = <String>{};
+    final pendingOk = <String>{};
+    final pendingFailed = <String>{};
+    final pendingSlow = <String>{};
+    final outcomeClock = Stopwatch()..start();
+    var lastOutcomeFlush = Duration.zero;
+    var outcomeFlush = Future<void>.value();
+
+    Future<void> flushHealth() {
+      final clocks = Map<String, int>.of(pendingClocks);
+      final scheduled = List<String>.of(pendingScheduled);
+      final hits = Set<String>.of(pendingHits);
+      final ok = Set<String>.of(pendingOk);
+      final failed = Set<String>.of(pendingFailed);
+      final slow = Set<String>.of(pendingSlow);
+      pendingClocks.clear();
+      pendingScheduled.clear();
+      pendingHits.clear();
+      pendingOk.clear();
+      pendingFailed.clear();
+      pendingSlow.clear();
+      lastOutcomeFlush = outcomeClock.elapsed;
+      final now = DateTime.now().millisecondsSinceEpoch;
+      return outcomeFlush = outcomeFlush.then((_) async {
+        try {
+          if (clocks.isNotEmpty || scheduled.isNotEmpty) {
+            await store.recordSearchOutcome(
+              clocks: clocks,
+              scheduled: scheduled,
+              hits: hits,
+              now: now,
+            );
+          }
+          if (ok.isNotEmpty || failed.isNotEmpty || slow.isNotEmpty) {
+            await _noteHealth(succeeded: ok, failed: failed, slow: slow);
+          }
+        } on Object {
+          // 健康统计写盘失败不影响搜索本身。
+        }
+      });
+    }
+
+    void recordOutcome() {
+      if (pendingScheduled.isEmpty) return;
+      final dueBySize = pendingScheduled.length >= 8;
+      final dueByTime =
+          outcomeClock.elapsed - lastOutcomeFlush >=
+          const Duration(milliseconds: 300);
+      if (!dueBySize && !dueByTime) return;
+      unawaited(flushHealth());
+    }
+
+    void cancelRun() {
+      if (!done.isCompleted) done.complete();
+    }
+
+    _activeSearchCancel = cancelRun;
 
     bool stopped() {
       if (done.isCompleted) return true;
@@ -988,11 +1175,11 @@ class BookSourceRepository extends NovelRepository
     }
 
     void finishOne() {
+      if (done.isCompleted) return;
       completed++;
       report(force: completed == sources.length);
-      if (completed == sources.length && !done.isCompleted) done.complete();
+      if (completed == sources.length) done.complete();
     }
-
     /// 取下一个待搜书源：先吃本档，本档空了就按「优先 → 中 → 兜底」补位。
     /// 这样优先档排队时永远不会有闲着的 worker，兜底档也不会把前两档饿死
     /// （它只是最后才拿到活，不是等到最后才启动）。
@@ -1032,9 +1219,24 @@ class BookSourceRepository extends NovelRepository
             clockBySource[source.key] = elapsed.elapsedMilliseconds;
             _storeSearchPage(cacheKey, result);
           }
-          okKeys.add(source.key);
-          if (result.items.isNotEmpty) hitKeys.add(source.key);
           hasMore = hasMore || result.hasMore;
+          pendingScheduled.add(source.key);
+          final elapsedMillis = cached == null
+              ? elapsed.elapsedMilliseconds
+              : null;
+          if (elapsedMillis != null) {
+            pendingClocks[source.key] = elapsedMillis;
+          }
+          pendingOk.add(source.key);
+          if (result.items.isNotEmpty) pendingHits.add(source.key);
+          // 慢源：成功返回但耗时超过阈值且 0 命中；连续多轮如此会被自动清理。
+          if (cached == null &&
+              result.items.isEmpty &&
+              elapsedMillis != null &&
+              elapsedMillis > slowSourceMillis) {
+            pendingSlow.add(source.key);
+          }
+          recordOutcome();
           // 整源结果一次性解析。逐本 await refFor 时，一个 50 本的书源要串行
           // 等 50 次身份查询，首屏被这串等待拖住；并发解析后整源只等一轮。
           final parsed = await Future.wait(
@@ -1046,17 +1248,12 @@ class BookSourceRepository extends NovelRepository
             found[novel.id] = novel;
           }
           if (stopped()) return;
-          // 一个书源整页处理完只推一次进度：原来每本书都推，每次都要
-          // List.unmodifiable(found.values) 全量快照，10 源 × 50 本 = 500 次。
-          //
-          // 缓存命中时不强制推送：整轮都命中时几百个源几乎同时完成，强制推送
-          // 会把全量快照重算几百次，反而卡住主线程；走 80 ms 节流即可，
-          // 末尾 `completed == total` 那次 force 保证 UI 一定收到收尾结果。
+          // 未命中缓存的书源完成即强制推送一次，保证首屏和后续结果及时刷新；
+          // 其余走 80ms 节流。收尾由 finishOne 的强制推送保证。
           report(force: cached == null);
         } on Object catch (error) {
           if (!stopped()) {
             failures[source.name] = error;
-            failedKeys.add(source.key);
             // 超时的源下次排在最后，避免下一轮又被它拖住。
             if (cached == null) {
               elapsed.stop();
@@ -1065,6 +1262,12 @@ class BookSourceRepository extends NovelRepository
                 searchTimeout.inMilliseconds,
               );
             }
+            pendingScheduled.add(source.key);
+            if (cached == null) {
+              pendingClocks[source.key] = clockBySource[source.key]!;
+            }
+            pendingFailed.add(source.key);
+            recordOutcome();
           }
         } finally {
           finishOne();
@@ -1081,41 +1284,12 @@ class BookSourceRepository extends NovelRepository
     report(force: true);
     if (stopped() && !done.isCompleted) done.complete();
     await done.future;
-    // 把这一轮的实测耗时写回书源（respondTime），下一轮就按真实响应时间排期；
-    // 整轮跑完时顺带把命中/次数/均耗时记进热度表，下一轮据此分档。
-    // 中途取消只补 respondTime、不记热度：用户主动停止不代表书源变差。
-    final finishedAll = completed == sources.length;
-    if (clockBySource.isNotEmpty || finishedAll) {
-      unawaited(
-        store
-            .recordSearchOutcome(
-              clocks: clockBySource,
-              scheduled: finishedAll
-                  ? ordered.map((source) => source.key)
-                  : const <String>[],
-              hits: finishedAll ? hitKeys : const <String>{},
-              now: DateTime.now().millisecondsSinceEpoch,
-            )
-            .catchError((Object _) {}),
-      );
+    // 把这一轮每个源的成功/失败/耗时/慢源记账落盘（中途取消也保留已跑完的）。
+    await flushHealth();
+    if (identical(_activeSearch, run)) {
+      _activeSearch = null;
+      _activeSearchCancel = null;
     }
-    // 只有整轮跑完才统计失效次数：中途取消不代表书源坏了。
-    if (failedKeys.isNotEmpty && completed == sources.length) {
-      unawaited(
-        _noteHealth(
-          succeeded: okKeys,
-          failed: failedKeys,
-        ).catchError((Object _) {}),
-      );
-    } else if (okKeys.isNotEmpty) {
-      unawaited(
-        _noteHealth(
-          succeeded: okKeys,
-          failed: const <String>{},
-        ).catchError((Object _) {}),
-      );
-    }
-    if (identical(_activeSearch, run)) _activeSearch = null;
     return NovelPage(
       items: List<Novel>.unmodifiable(found.values),
       page: page,
@@ -1200,7 +1374,13 @@ class BookSourceRepository extends NovelRepository
     // 原生 cancelSearches() 是全局的：它会连带掐断正在跑的主搜索。若不先把
     // 主搜索的 token 换掉，主搜索的 worker 会把「被取消」当成「书源失效」，
     // 连点几次换源就能把整个书源库判死并自动清理掉。
-    if (_activeSearch != null) _activeSearch = Object();
+    if (_activeSearch != null) {
+      _activeSearchCancel?.call();
+      _activeSearchCancel = null;
+      _activeSearch = Object();
+    }
+    _activeCandidateCancel?.call();
+    _activeCandidateCancel = null;
     _activeCandidateSearch = run;
     await transport.cancelSearches();
     if (!identical(_activeCandidateSearch, run)) {
@@ -1261,10 +1441,19 @@ class BookSourceRepository extends NovelRepository
     final done = Completer<void>();
     var completed = 0;
     var failures = 0;
+    var cancelled = false;
+
+    void cancelRun() {
+      cancelled = true;
+      if (!done.isCompleted) done.complete();
+    }
+
+    _activeCandidateCancel = cancelRun;
 
     bool stopped() {
       if (done.isCompleted) return true;
       if (!identical(_activeCandidateSearch, run) || current?.call() == false) {
+        cancelled = true;
         done.complete();
         return true;
       }
@@ -1283,6 +1472,7 @@ class BookSourceRepository extends NovelRepository
     }
 
     void finishOne() {
+      if (cancelled || done.isCompleted) return;
       completed++;
       report();
       if (completed == sources.length && !done.isCompleted) done.complete();
@@ -1372,7 +1562,10 @@ class BookSourceRepository extends NovelRepository
         store.recordRespondTimes(clockBySource).catchError((Object _) {}),
       );
     }
-    if (identical(_activeCandidateSearch, run)) _activeCandidateSearch = null;
+    if (identical(_activeCandidateSearch, run)) {
+      _activeCandidateSearch = null;
+      _activeCandidateCancel = null;
+    }
     final items = found.values.toList();
     sortSourceCandidates(items, store.sources);
     return BookSourceCandidateSearchResult(
@@ -1385,6 +1578,8 @@ class BookSourceRepository extends NovelRepository
   @override
   Future<void> cancelSourceCandidateSearch() async {
     if (_activeCandidateSearch == null) return;
+    _activeCandidateCancel?.call();
+    _activeCandidateCancel = null;
     _activeCandidateSearch = null;
     try {
       await transport.cancelSearches();

@@ -83,12 +83,15 @@ class BookSource {
               .trim()
               .isNotEmpty
       ? 3
-      : (type == 1 || type == 4 ? type : 0);
+      : (type == 1 || type == 2 || type == 4 ? type : 0);
 
   bool get supported {
     if (type == 0 || type == 3) return true;
     final content = _ruleGroup('ruleContent');
-    if (type == 1 || type == 4) {
+    // 视频源（4）的正文规则形态差异很大，有的用 ruleContent，有的把播放页
+    // 地址放在 bookUrl/目录页里；不要用文字源的内容规则把它挡在搜索之外。
+    if (type == 4) return true;
+    if (type == 1) {
       return '${content?['content'] ?? ''}'.trim().isNotEmpty;
     }
     return type == 2 &&

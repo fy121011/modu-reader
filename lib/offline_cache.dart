@@ -113,6 +113,9 @@ class OfflineCacheStore extends ChangeNotifier {
   final Map<int, FrameChangeNotifier> _bookChanges = {};
   int _allEpoch = 0;
   Future<void> _writes = Future.value();
+  /// 回溯索引是正文写入后的异步副作用；删除目录前要先等它落完，否则
+  /// Windows 上会出现「删到一半又被索引写入」导致整本淘汰失败。
+  Future<void> _recallWrites = Future.value();
   Future<void>? _loading;
   bool _disposed = false;
   bool _loaded = false;
@@ -486,7 +489,13 @@ class OfflineCacheStore extends ChangeNotifier {
       _changed(id);
       // 回溯索引挂在这里而不是调用方：正文入缓存只有这一个入口，
       // 正常阅读、批量预下载、人工编辑三条路径都要建索引。
-      unawaited(RecallIndex.forCache(directory).updateChapter(id, cid, text));
+      _recallWrites = _recallWrites
+          .then(
+            (_) => RecallIndex.forCache(
+              directory,
+            ).updateChapter(id, cid, text),
+          )
+          .catchError((Object _) {});
       await _enforceQuotaThrottled();
       return true;
     });
@@ -558,6 +567,7 @@ class OfflineCacheStore extends ChangeNotifier {
   Future<void> _enforceQuota() async {
     _lastQuotaCheck = DateTime.now();
     if (bytes <= _limit) return;
+    await _recallWrites;
     var changed = false;
     for (final book in _evictableBooks()) {
       if (bytes <= _limit) break;
@@ -596,6 +606,7 @@ class OfflineCacheStore extends ChangeNotifier {
     // Invalidate immediately, even when a write is already queued.
     _bookEpochs[id] = (_bookEpochs[id] ?? 0) + 1;
     return _serialize(() async {
+      await _recallWrites;
       final folder = _folder(id);
       if (await folder.exists()) await folder.delete(recursive: true);
       _books.remove(id);
@@ -615,6 +626,7 @@ class OfflineCacheStore extends ChangeNotifier {
       _bookEpochs[id] = (_bookEpochs[id] ?? 0) + 1;
     }
     return _serialize(() async {
+      await _recallWrites;
       for (final id in targets) {
         final folder = _folder(id);
         if (await folder.exists()) await folder.delete(recursive: true);
@@ -631,6 +643,7 @@ class OfflineCacheStore extends ChangeNotifier {
   Future<void> clear() {
     _allEpoch++;
     return _serialize(() async {
+      await _recallWrites;
       if (await directory.exists()) await directory.delete(recursive: true);
       await directory.create(recursive: true);
       _books.clear();

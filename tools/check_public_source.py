@@ -58,11 +58,13 @@ ALLOWED_LOCAL_ONLY = {
     'rust/tests/upstream_retry.rs',
     'rust/tests/video_codec_gate.rs',
     'test/book_export_test.dart',
+    'test/book_source_seed_test.dart',
     'test/offline_cache_quota_test.dart',
     'test/reader_chapter_title_test.dart',
     'test/reader_pre_download_test.dart',
     'test/reader_recall_index_test.dart',
     'test/reading_bookmarks_test.dart',
+    'test/search_stop_and_category_test.dart',
 }
 ALLOWED_PRIVATE_LAN = {
     '_samples/legado_full.json',

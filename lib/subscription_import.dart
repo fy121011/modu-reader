@@ -8,6 +8,22 @@ typedef SubscriptionImport = ({
   List<({String name, String reason})> skipped,
 });
 
+/// Built-in subscription source from yckceo RSS JSON id/193.
+const defaultLegadoSubscription193 = <String, dynamic>{
+  'articleStyle': 0,
+  'customOrder': 0,
+  'enableJs': true,
+  'enabled': true,
+  'enabledCookieJar': true,
+  'lastUpdateTime': 0,
+  'loadWithBaseUrl': true,
+  'singleUrl': true,
+  'sourceGroup': '1',
+  'sourceIcon': '',
+  'sourceName': '源仓库(官方纯净)',
+  'sourceUrl': 'http://yckceo.vip',
+};
+
 SubscriptionImport parseLegadoSubscriptions(
   String text,
   Iterable<Uri> existing,

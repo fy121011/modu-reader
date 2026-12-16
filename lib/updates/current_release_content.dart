@@ -96,6 +96,34 @@ const _bookmarkCollection =
 const _bookmarkSettings =
     '书签卡可保存成图片或分享；「我的 - 设置 - 书签」里可总开关、分组开关、调深夜时间、写自写文案，'
     '并查看款式图鉴（抽到的点亮，没抽到的留白）。书签数据随备份一起保存与恢复。';
+const _videoPlayback =
+    '阅读器支持视频章节：正文里只有一条视频直链（m3u8 / mp4 / webm 等）时，章节页直接变成播放器，'
+    '支持播放/暂停、进度拖动、静音、上一章下一章；播放失败会给出原因，并可一键用外部播放器打开。';
+const _videoSources =
+    '书源分类改为只按 bookSourceType 判断：4 是视频源，2 是漫画源，1/3 是小说源；'
+    '未填类型时统一按小说处理，不再按书源名称或正文猜类型。之前「番茄」等书源被误判为视频源并置顶的问题一并修复。';
+const _sourceHealthNow =
+    '书源健康统计改为每个源跑完就地记账（成功、失败、耗时、是否超时），不用等整轮搜索结束，'
+    '中途停止也不会丢掉已跑完的结果；单源搜索超时从 8 秒缩到 5 秒。'
+    '连续失败或连续超时达到阈值自动移除，平均耗时超过 4 秒且 0 命中的慢源同样按次数清理，'
+    '「失效书源自动清理」面板会同时列出失败与慢源计数。';
+const _sourceProbe =
+    '「我的 - 书源 - 书源操作」里的校验入口改为「书源体检」：逐源发一次搜索探测（单源超时 3 秒），'
+    '结果分成「失效 / 超时 / 慢源 / 正常」四组，支持一键删除问题源。';
+const _mergeIncremental =
+    '搜索结果的去重合并改为增量处理：每完成一个书源只合并它新增的结果，不再把全部结果重新排一遍；'
+    '刷新节流只控制通知频率，不重复计算，首屏和收尾都更轻快。';
+const _countUnified =
+    '搜索进度里的「已找到」与结果标题改为同一口径（去重后的总数），超过保留上限时提示'
+    '「搜索结果较多，已先保留最相关的前 1000 条」，不再出现进度说几千本、标题说 1000 个结果。';
+const _release114Changes = [
+  _videoPlayback,
+  _videoSources,
+  _sourceHealthNow,
+  _sourceProbe,
+  _mergeIncremental,
+  _countUnified,
+];
 const _release113Changes = [
   _bookExport,
   _bookExportContent,
@@ -161,7 +189,16 @@ $releaseRightsNotice
 
 **$currentReleaseSourcePolicy**
 
-### 本次更新（1.1.3）
+### 本次更新（1.1.4）
+
+- $_videoPlayback
+- $_videoSources
+- $_sourceHealthNow
+- $_sourceProbe
+- $_mergeIncremental
+- $_countUnified
+
+### 上一版（1.1.3）
 
 - $_bookExport
 - $_bookExportContent
@@ -170,7 +207,7 @@ $releaseRightsNotice
 - $_bookmarkCollection
 - $_bookmarkSettings
 
-### 上一版（1.1.2）
+### 更早（1.1.2）
 
 - $_wenku8Site
 - $_wenku8Ranking
@@ -209,6 +246,7 @@ const currentReleaseNotes = publicReleaseNotes;
 const currentReleaseSummary = [
   releaseFreeNotice,
   currentReleaseSourcePolicy,
+  ..._release114Changes,
   ..._release113Changes,
   ..._release112Changes,
   ..._release111Changes,
@@ -217,7 +255,15 @@ const currentReleaseSummary = [
   releaseMaintenanceNotice,
 ];
 const currentReleaseSections = [
-  ReleaseSection('1.1.3 本次更新', [
+  ReleaseSection('1.1.4 本次更新', [
+    ..._release114Changes,
+    releaseMaintenanceNotice,
+    _androidInstall,
+    _iosInstall,
+    _harmonyInstall,
+    _backup,
+  ]),
+  ReleaseSection('1.1.3 上一版', [
     ..._release113Changes,
     releaseMaintenanceNotice,
     _androidInstall,
@@ -225,7 +271,7 @@ const currentReleaseSections = [
     _harmonyInstall,
     _backup,
   ]),
-  ReleaseSection('1.1.2 上一版', [
+  ReleaseSection('1.1.2 更早', [
     ..._release112Changes,
     releaseMaintenanceNotice,
     _androidInstall,

@@ -127,6 +127,9 @@ class BookSourceStore extends ChangeNotifier {
   /// 每个书源连续搜索失败的次数。成功的搜索会把它清零。
   final Map<String, int> _failureStrikes = {};
 
+  /// 每个书源连续「慢且 0 命中」的轮数。正常命中或恢复快速后清零。
+  final Map<String, int> _slowStrikes = {};
+
   /// 每个书源的搜索效果统计（热度表）。与健康计数同住 `source_health.json`，
   /// 共用同一个写入队列，一次搜索只落一次盘。
   final Map<String, BookSourceSearchStat> _searchStats = {};
@@ -172,6 +175,9 @@ class BookSourceStore extends ChangeNotifier {
 
   /// 某个书源当前累计的连续失败次数；0 表示上一轮搜索成功。
   int strikesFor(String key) => _failureStrikes[key] ?? 0;
+
+  /// 某个书源当前累计的连续慢源轮数；0 表示最近一轮不慢或已命中。
+  int slowStrikesFor(String key) => _slowStrikes[key] ?? 0;
 
   /// 某个书源的搜索效果统计；从未参与过主搜索时返回 [BookSourceSearchStat.empty]。
   ///
@@ -284,7 +290,9 @@ class BookSourceStore extends ChangeNotifier {
     }
     if (seededVersion >= version) return;
     await load();
-    final batch = decodeBookSources(text);
+    final batch = text.trim() == '[]'
+        ? BookSourceBatch(const [])
+        : decodeBookSources(text);
     var changed = false;
     for (final source in batch.sources) {
       final existing = _sources[source.key];
@@ -348,8 +356,8 @@ class BookSourceStore extends ChangeNotifier {
   /// - [hits]：`items` 非空的那些书源，各累加一次 `searchHits`。
   /// - [now]：本轮结束时间戳（毫秒），命中时写入 `lastHitAt`。
   ///
-  /// 中途取消的搜索不该记账（会把用户主动停止当成书源变差），调用方只在
-  /// `completed == sources.length` 时传 `scheduled` / `hits`。
+  /// 中途取消的搜索也会保留已跑完书源的记账：调用方按源即时上报，
+  /// 单个源的结果不再等到整轮结束才合并。
   Future<void> recordSearchOutcome({
     required Map<String, int> clocks,
     Iterable<String> scheduled = const <String>[],
@@ -446,24 +454,45 @@ class BookSourceStore extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// 记录一轮搜索里每个书源的成败，并在连续失败次数达到阈值时移除书源。
+  /// 记录一轮搜索里每个书源的成败与慢源轮次，并在连续失败/连续慢源达到阈值时移除书源。
   ///
-  /// 返回本轮被自动移除的书源 key，调用方据此提示用户。只统计「本来会发车」
-  /// 的书源：搜索被中途取消时不写入，避免把用户主动停止误判为书源失效。
+  /// 返回本轮被自动移除的书源 key，调用方据此提示用户。只统计「本来会发车」的
+  /// 书源；调用方可以单个书源完成就记账，不必等整轮跑完。
+  ///
+  /// [slow] 是本轮成功响应但平均耗时超过阈值且 0 命中的书源：连续达到阈值次数后
+  /// 同样按自动清理规则移出书源库。
   Future<List<String>> noteSearchHealth({
     required Iterable<String> succeeded,
     required Iterable<String> failed,
+    Iterable<String> slow = const <String>[],
   }) async {
     await load();
     var healthChanged = false;
-    for (final key in succeeded.toSet()) {
+    final succeededKeys = succeeded.toSet();
+    final failedKeys = failed.toSet();
+    final slowKeys = slow.toSet();
+    for (final key in succeededKeys) {
       if (_failureStrikes.remove(key) != null) healthChanged = true;
+      if (!slowKeys.contains(key) && _slowStrikes.remove(key) != null) {
+        healthChanged = true;
+      }
     }
     final pruned = <String>[];
-    for (final key in failed.toSet()) {
+    void prune(String key) {
+      _sources.remove(key);
+      _failureStrikes.remove(key);
+      _slowStrikes.remove(key);
+      // 书源没了，热度也跟着清，避免统计表随清理无限增长。
+      _searchStats.remove(key);
+      pruned.add(key);
+    }
+
+    for (final key in failedKeys) {
       if (!_sources.containsKey(key)) continue;
       // 同一轮里既成功又失败的源按成功处理，避免误删。
-      if (succeeded.contains(key)) continue;
+      if (succeededKeys.contains(key)) continue;
+      // 失败会打断「连续慢源」的计数：慢源轮次只看连续的慢响应。
+      if (_slowStrikes.remove(key) != null) healthChanged = true;
       // 开关关闭时只清零、不累加：否则用户关掉开关攒的账，一开就会
       // 在下一次失败时立刻触发删除。
       if (!_autoPruneFailures) {
@@ -474,14 +503,24 @@ class BookSourceStore extends ChangeNotifier {
       _failureStrikes[key] = next;
       healthChanged = true;
       if (next < _autoPruneStrikes) continue;
-      _sources.remove(key);
-      _failureStrikes.remove(key);
-      // 书源没了，热度也跟着清，避免统计表随清理无限增长。
-      _searchStats.remove(key);
-      pruned.add(key);
+      prune(key);
     }
-    if (_sources.isEmpty && _failureStrikes.isNotEmpty) {
+    for (final key in slowKeys) {
+      if (!_sources.containsKey(key)) continue;
+      if (failedKeys.contains(key)) continue;
+      if (!_autoPruneFailures) {
+        if (_slowStrikes.remove(key) != null) healthChanged = true;
+        continue;
+      }
+      final next = (_slowStrikes[key] ?? 0) + 1;
+      _slowStrikes[key] = next;
+      healthChanged = true;
+      if (next < _autoPruneStrikes) continue;
+      prune(key);
+    }
+    if (_sources.isEmpty && (_failureStrikes.isNotEmpty || _slowStrikes.isNotEmpty)) {
       _failureStrikes.clear();
+      _slowStrikes.clear();
       healthChanged = true;
     }
     // 先落书源本体再落健康计数：若在两次写之间被系统杀掉，最多留下
@@ -496,7 +535,10 @@ class BookSourceStore extends ChangeNotifier {
     if (_autoPruneFailures == value) return;
     _autoPruneFailures = value;
     // 重新开启时清空历史计数：关闭期间的失败不该在开启后立刻算账。
-    if (value) _failureStrikes.clear();
+    if (value) {
+      _failureStrikes.clear();
+      _slowStrikes.clear();
+    }
     await _saveHealth();
     notifyListeners();
   }
@@ -569,6 +611,7 @@ class BookSourceStore extends ChangeNotifier {
     for (final key in keys.toSet()) {
       if (_sources.remove(key) != null) changed = true;
       if (_failureStrikes.remove(key) != null) healthChanged = true;
+      if (_slowStrikes.remove(key) != null) healthChanged = true;
       if (_searchStats.remove(key) != null) healthChanged = true;
     }
     if (changed) await _save();
@@ -647,6 +690,17 @@ class BookSourceStore extends ChangeNotifier {
           if (_sources.containsKey(key)) _failureStrikes[key] = count;
         }
       }
+      final slow = decoded['slowStrikes'];
+      if (slow is Map) {
+        for (final entry in slow.entries) {
+          final key = entry.key;
+          final value = entry.value;
+          if (key is! String || key.isEmpty) continue;
+          final count = value is num ? value.toInt() : int.tryParse('$value');
+          if (count == null || count <= 0) continue;
+          if (_sources.containsKey(key)) _slowStrikes[key] = count;
+        }
+      }
       final stats = decoded['searchStats'];
       if (stats is Map) {
         for (final entry in stats.entries) {
@@ -662,6 +716,7 @@ class BookSourceStore extends ChangeNotifier {
     } on Object {
       // 健康状态损坏时按默认值继续，不影响书源库。
       _failureStrikes.clear();
+      _slowStrikes.clear();
       _searchStats.clear();
       _autoPruneFailures = true;
       _autoPruneStrikes = defaultAutoPruneStrikes;
@@ -675,6 +730,7 @@ class BookSourceStore extends ChangeNotifier {
       'strikes': _autoPruneStrikes,
       'concurrency': _searchConcurrency,
       'failureStrikes': _failureStrikes,
+      'slowStrikes': _slowStrikes,
       'searchStats': {
         for (final entry in _searchStats.entries) entry.key: entry.value.toJson(),
       },
@@ -745,6 +801,7 @@ class BookSourceStore extends ChangeNotifier {
   void dispose() {
     _sources.clear();
     _failureStrikes.clear();
+    _slowStrikes.clear();
     _searchStats.clear();
     super.dispose();
   }

@@ -83,12 +83,25 @@ class ReaderContent {
   List<String> get illustrations => _imageLists[this] ??= List.unmodifiable([
     for (final index in order) ?readerIllustrationUrl(paragraphs[index]),
   ]);
+
+  /// 本章内嵌的视频地址（视频书源章节正文就是一条 m3u8/mp4 直链）。
+  String? get videoUrl {
+    for (final index in order) {
+      final url = readerVideoUrl(paragraphs[index]);
+      if (url != null) return url;
+      final bare = readerBareVideoUrl(paragraphs[index]);
+      if (bare != null) return bare;
+    }
+    return null;
+  }
   ReaderContent localized(Locale locale) {
     if (chineseLocale(locale).countryCode == 'CN') return this;
     return ReaderContent(
       List.unmodifiable([
         for (final (index, text) in paragraphs.indexed)
           readerIllustrationUrl(text) != null ||
+                  readerVideoUrl(text) != null ||
+                  readerBareVideoUrl(text) != null ||
                   text.trim() == '[插图]' ||
                   formats[index]?.language.isNotEmpty == true &&
                       formats[index]!.language != 'zh'
@@ -137,8 +150,10 @@ class ReaderContent {
     // A Chinese UI preference must not rewrite Japanese kanji in bilingual books.
     final eligible = [
       for (var i = 0; i < paragraphs.length; i++)
-        if (formats[i]?.language.isNotEmpty != true ||
-            readerLanguageCode(formats[i]!.language) == 'zh')
+        if (readerVideoUrl(paragraphs[i]) == null &&
+            readerBareVideoUrl(paragraphs[i]) == null &&
+            (formats[i]?.language.isNotEmpty != true ||
+                readerLanguageCode(formats[i]!.language) == 'zh'))
           i,
     ];
     final translated = await ChineseText.readerParagraphs([
@@ -161,6 +176,66 @@ class ReaderContent {
       languageFilter: languageFilter,
     );
   }
+}
+
+/// 视频章节正文的独立标记：`<!--video-->URL<!--video-->`。与插图标记一样
+/// 占用整段，离线缓存、书签坐标都按同一条正文保存。
+const readerVideoMarker = '<!--video-->';
+const _readerVideoExtensions = {
+  'm3u8',
+  'mp4',
+  'm4v',
+  'mov',
+  'webm',
+  'mkv',
+  'flv',
+  'avi',
+  'ts',
+};
+
+String? _videoUrlOf(String raw) {
+  final uri = Uri.tryParse(raw.trim());
+  if (uri == null || !['http', 'https'].contains(uri.scheme)) return null;
+  if (uri.host.isEmpty || uri.userInfo.isNotEmpty) return null;
+  final path = uri.path.toLowerCase();
+  final dot = path.lastIndexOf('.');
+  if (dot < 0 || !_readerVideoExtensions.contains(path.substring(dot + 1))) {
+    return null;
+  }
+  return uri.toString();
+}
+
+/// 整段就是视频标记时返回其中的地址。
+String? readerVideoUrl(String paragraph) {
+  final text = paragraph.trim();
+  if (!text.startsWith(readerVideoMarker)) return null;
+  final end = text.indexOf(readerVideoMarker, readerVideoMarker.length);
+  if (end < 0) return null;
+  if (text.substring(end + readerVideoMarker.length).trim().isNotEmpty) {
+    return null;
+  }
+  return _videoUrlOf(text.substring(readerVideoMarker.length, end));
+}
+
+/// 兼容旧缓存：整段就是一条以视频扩展名结尾的 http(s) 链接。
+String? readerBareVideoUrl(String paragraph) {
+  final text = paragraph.trim();
+  if (text.isEmpty || text.contains(RegExp(r'\s'))) return null;
+  return _videoUrlOf(text);
+}
+
+/// 把章节正文里的裸视频直链改写成视频标记段。
+String markReaderVideoUrls(String body) {
+  if (!body.contains('://')) return body;
+  final lines = body.split('\n');
+  var changed = false;
+  for (var i = 0; i < lines.length; i++) {
+    final bare = readerBareVideoUrl(lines[i]);
+    if (bare == null) continue;
+    lines[i] = '$readerVideoMarker$bare$readerVideoMarker';
+    changed = true;
+  }
+  return changed ? lines.join('\n') : body;
 }
 
 /// Standalone paired markers in persisted reader content. Images keep their

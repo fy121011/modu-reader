@@ -98,6 +98,7 @@ class NovelFeedController extends ChangeNotifier {
 
   bool hasMore = true;
   bool loading = false;
+  bool searchStopped = false;
   TagSearchProgress? _tagProgress;
   NovelSearchProgress? _searchProgress;
   String? get tagProgressLabel {
@@ -112,7 +113,10 @@ class NovelFeedController extends ChangeNotifier {
   String? get searchProgressLabel {
     final progress = _searchProgress;
     if (!loading || progress == null || progress.totalSources == 0) return null;
-    final found = progress.items.length;
+    // 合并搜索时进度行与结果标题共用合并去重后的总数，截断只影响展示列表。
+    final found = _mergingSearch
+        ? (_searchMerger?.totalFound ?? progress.items.length)
+        : progress.items.length;
     final sources =
         '已完成 ${progress.completedSources}/${progress.totalSources}';
     // 命中数比书源计数更贴近用户想知道的事：已经搜到几本书。
@@ -121,6 +125,9 @@ class NovelFeedController extends ChangeNotifier {
         ? '正在搜索书源 · $sources · 已找到 $found 本'
         : '正在搜索书源 · $sources';
   }
+
+  /// 结果超过保留上限（前 [NovelSearchMerger.maxRetainedResults] 条）时为 true。
+  bool get resultLimitReached => _searchMerger?.resultLimitReached ?? false;
 
   Object? error;
   String get failureMessage {
@@ -150,6 +157,8 @@ class NovelFeedController extends ChangeNotifier {
   bool _disposed = false;
   Timer? _searchDelay;
   NovelSearchMerger? _searchMerger;
+  bool _mergingSearch = false;
+  final Set<int> _progressSeen = <int>{};
 
   List<Novel> get allItems => _items;
   List<Novel> get items {
@@ -223,7 +232,7 @@ class NovelFeedController extends ChangeNotifier {
 
   Future<void> loadInitial() => _load(replace: true);
   Future<void> loadMore() async {
-    if (loading || !hasMore || error != null) return;
+    if (loading || !hasMore || error != null || searchStopped) return;
     await _load(replace: false);
   }
 
@@ -251,6 +260,7 @@ class NovelFeedController extends ChangeNotifier {
     if (_disposed) return;
     final term = value.trim();
     if (query == term &&
+        !searchStopped &&
         ((loading && _searchDelay == null) || (page > 0 && error == null))) {
       return;
     }
@@ -279,6 +289,7 @@ class NovelFeedController extends ChangeNotifier {
     if (_disposed || !search) return;
     final term = value.trim();
     if (query == term &&
+        !searchStopped &&
         (_searchDelay != null || loading || (page > 0 && error == null))) {
       return;
     }
@@ -293,6 +304,16 @@ class NovelFeedController extends ChangeNotifier {
       _searchDelay = null;
       unawaited(_load(replace: true));
     });
+  }
+
+  /// Explicitly stops a running search while keeping the rows already found.
+  /// A new query, field switch or retry clears the stopped state.
+  void stopSearch() {
+    if (_disposed || (!loading && _searchDelay == null)) return;
+    cancelScheduledSearch();
+    searchStopped = true;
+    error = null;
+    notifyListeners();
   }
 
   /// A closed search keeps its last result/query, without launching a request
@@ -337,6 +358,9 @@ class NovelFeedController extends ChangeNotifier {
     loading = false;
     refreshing = false;
     _searchMerger = null;
+    _mergingSearch = false;
+    _progressSeen.clear();
+    searchStopped = false;
   }
 
   Future<void> _load({required bool replace, bool force = false}) async {
@@ -376,15 +400,20 @@ class NovelFeedController extends ChangeNotifier {
         requestedQuery.isNotEmpty &&
         !_usesSearchGroups;
     if (mergingSearch) {
-      if (replace) _searchMerger = NovelSearchMerger(requestedQuery);
+      if (replace) {
+        _searchMerger = NovelSearchMerger(requestedQuery);
+        _progressSeen.clear();
+      }
       _searchMerger ??= NovelSearchMerger(requestedQuery);
     }
+    _mergingSearch = mergingSearch;
     final progressiveRepository = repository is ProgressiveNovelSearch
         ? repository as ProgressiveNovelSearch
         : null;
     loading = true;
     _tagProgress = null;
     _searchProgress = null;
+    searchStopped = false;
     refreshing = retaining;
     error = null;
     refreshFailed = false;
@@ -424,19 +453,28 @@ class NovelFeedController extends ChangeNotifier {
           _searchProgress = progress;
           if (!retaining) {
             if (mergingSearch) {
+              // 进度回调里的 items 是各书源累积的完整快照；只把这一轮新出现的书
+              // 喂给合并器，避免每个进度事件都把所有已发现的书重新合并一遍。
+              final fresh = <Novel>[];
+              for (final book in progress.items) {
+                if (_progressSeen.add(book.id)) fresh.add(book);
+              }
               pending = _searchMerger!.merge(
-                progress.items,
+                fresh,
                 pinned: progress.officialItems,
               );
               replacing = false;
-              _items = pending;
-              _visibleItems = null;
-              _tagSuggestions.addAll(pending.expand((book) => book.tags));
-              BookTagCatalog.shared.observe(_tagSuggestions);
-              totalItems = _searchMerger!.count;
-              _resultStartIndex = 0;
-              _resultReplacesRetained = true;
-              _resultRevision++;
+              final changed = !identical(pending, _items);
+              if (changed) {
+                _items = pending;
+                _visibleItems = null;
+                _tagSuggestions.addAll(pending.expand((book) => book.tags));
+                BookTagCatalog.shared.observe(_tagSuggestions);
+                _resultStartIndex = 0;
+                _resultReplacesRetained = true;
+                _resultRevision++;
+              }
+              totalItems = _searchMerger!.totalFound;
               notifyListeners();
               return;
             }
@@ -552,8 +590,10 @@ class NovelFeedController extends ChangeNotifier {
               result.hasMore &&
               !(mergingSearch &&
                   (_searchMerger!.resultLimitReached ||
-                      _searchMerger!.count <= searchCountBeforePage));
-          totalItems = mergingSearch ? _searchMerger!.count : result.totalItems;
+                      _searchMerger!.totalFound <= searchCountBeforePage));
+          totalItems = mergingSearch
+              ? _searchMerger!.totalFound
+              : result.totalItems;
           incompleteSearchFields = Set.unmodifiable(pendingIncompleteFields);
           incompleteSources = Set.unmodifiable(pendingIncompleteSources);
         }

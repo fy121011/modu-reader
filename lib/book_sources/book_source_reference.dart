@@ -97,7 +97,7 @@ class BookSourceRef {
       author: author is String ? author : '',
       coverUrl: coverUrl is String ? coverUrl : '',
       customCoverUrl: webCover(value['customCoverUrl']),
-      resourceType: const {1, 3, 4}.contains(value['resourceType']) ? value['resourceType'] as int : 0,
+      resourceType: const {1, 2, 3, 4}.contains(value['resourceType']) ? value['resourceType'] as int : 0,
     );
   }
 }

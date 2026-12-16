@@ -99,6 +99,7 @@ import 'native_effects.dart' show NativeGlassGroup;
 import 'lan_handoff_widgets.dart';
 import 'network_status.dart';
 import 'novel_feed_controller.dart';
+import 'search_media_category.dart';
 import 'offline_cache.dart' show formatCacheBytes;
 import 'offline_repository.dart';
 import 'book_export_page.dart';
@@ -129,6 +130,7 @@ import 'dock_layout.dart';
 import 'reader_follow_scroll.dart';
 import 'reader_listening_follow.dart';
 import 'reader_illustrations.dart';
+import 'reader_video.dart';
 import 'reader_volume_illustrations.dart';
 import 'local_image_layout.dart';
 import 'reader_find.dart';
@@ -423,7 +425,7 @@ class HomeShellState extends State<HomeShell>
           : '${names.take(2).join('、')} 等 ${names.length} 个书源';
       showNovelFeedback(
         context,
-        '$label 连续搜索失败已自动移除，可在「我的 - 书源」重新导入。',
+        '$label 连续失败或响应过慢已自动移除，可在「我的 - 书源」重新导入。',
         duration: const Duration(seconds: 6),
       );
     });
@@ -991,57 +993,86 @@ class HomeShellState extends State<HomeShell>
     ),
   );
 
-  Widget _searchField(BuildContext context) => Row(
-    children: [
-      const SizedBox(
-        width: 44,
-        child: ArchiveIcon(CupertinoIcons.search, size: 19),
-      ),
-      Expanded(
-        child: AppSearchField(
-          inputKey: const ValueKey('expanded-search-input'),
-          embedded: true,
-          showLeading: false,
-          hint: _searchScope == 1
-              ? '搜索书名或作者，加入书架'
-              : _activeSearch.searchField.hint,
-          controller: _searchText,
-          focusNode: _searchFocus,
-          onSubmitted: (query) {
-            _activeSearch.searchFor(query);
-            _dismissSearchKeyboard();
-          },
-        ),
-      ),
-      if (_searchScope != 2)
-        if (_bookSourceLibrary case final library?)
-          SizedBox(
+  Widget _searchField(BuildContext context) => AnimatedBuilder(
+    animation: _activeSearch,
+    builder: (context, _) {
+      final active = _activeSearch;
+      final showStop =
+          (active.loading || active.searchStopped) &&
+          active.query.isNotEmpty;
+      return Row(
+        children: [
+          const SizedBox(
             width: 44,
-            height: 46,
-            child: ArchiveIconButton(
-              key: const ValueKey('search-source-scope'),
-              tooltip: '搜索范围：${library.searchScopeLabel}',
-              onPressed: () => _openSearchScope(library),
-              icon: ArchiveIcon(
-                CupertinoIcons.line_horizontal_3_decrease,
-                size: 18,
-                color: library.searchScope.isAll
-                    ? null
-                    : Theme.of(context).extension<AppTonalColors>()?.action,
-              ),
+            child: ArchiveIcon(CupertinoIcons.search, size: 19),
+          ),
+          Expanded(
+            child: AppSearchField(
+              inputKey: const ValueKey('expanded-search-input'),
+              embedded: true,
+              showLeading: false,
+              hint: _searchScope == 1
+                  ? '搜索书名或作者，加入书架'
+                  : active.searchField.hint,
+              controller: _searchText,
+              focusNode: _searchFocus,
+              onSubmitted: (query) {
+                active.searchFor(query);
+                _dismissSearchKeyboard();
+              },
             ),
           ),
-      SizedBox(
-        width: 46,
-        height: 46,
-        child: ArchiveIconButton(
-          key: const ValueKey('inline-search-close'),
-          tooltip: '收起搜索',
-          onPressed: _closeSearch,
-          icon: const ArchiveIcon(CupertinoIcons.xmark, size: 17),
-        ),
-      ),
-    ],
+          if (_searchScope != 2 && !showStop)
+            if (_bookSourceLibrary case final library?)
+              SizedBox(
+                width: 44,
+                height: 46,
+                child: ArchiveIconButton(
+                  key: const ValueKey('search-source-scope'),
+                  tooltip: '搜索范围：${library.searchScopeLabel}',
+                  onPressed: () => _openSearchScope(library),
+                  icon: ArchiveIcon(
+                    CupertinoIcons.line_horizontal_3_decrease,
+                    size: 18,
+                    color: library.searchScope.isAll
+                        ? null
+                        : Theme.of(
+                            context,
+                          ).extension<AppTonalColors>()?.action,
+                  ),
+                ),
+              ),
+          if (showStop)
+            SizedBox(
+              width: 44,
+              height: 46,
+              child: ArchiveIconButton(
+                key: const ValueKey('home-search-stop'),
+                tooltip: active.searchStopped ? '继续搜索' : '停止搜索',
+                onPressed: active.searchStopped
+                    ? () => unawaited(active.retry())
+                    : active.stopSearch,
+                icon: ArchiveIcon(
+                  active.searchStopped
+                      ? CupertinoIcons.play_circle
+                      : CupertinoIcons.stop_circle,
+                  size: 18,
+                ),
+              ),
+            ),
+          SizedBox(
+            width: 46,
+            height: 46,
+            child: ArchiveIconButton(
+              key: const ValueKey('inline-search-close'),
+              tooltip: '收起搜索',
+              onPressed: _closeSearch,
+              icon: const ArchiveIcon(CupertinoIcons.xmark, size: 17),
+            ),
+          ),
+        ],
+      );
+    },
   );
 
   double _searchTabsHeight(BuildContext context) =>
@@ -1305,6 +1336,18 @@ class FeedFooter extends StatelessWidget {
             ),
           ),
           GlassTextButton(onPressed: feed.retry, child: const AppText('重试')),
+        ] else if (feed.searchStopped) ...[
+          AppText(
+            '已停止搜索，已保留找到的结果',
+            style: TextStyle(
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+              fontSize: 12,
+            ),
+          ),
+          GlassTextButton(
+            onPressed: feed.retry,
+            child: const AppText('继续搜索'),
+          ),
         ] else if (feed.hasMore)
           GlassTextButton(
             onPressed: feed.loadMore,
@@ -5125,6 +5168,26 @@ class InlineSearchResults extends StatelessWidget {
   Widget _buildResults(BuildContext context) {
     final books = feed.items;
     final searchProgress = feed.searchProgressLabel;
+    final grouped = <SearchMediaCategory, List<Novel>>{
+      for (final category in SearchMediaCategory.values) category: <Novel>[],
+    };
+    if (feed.query.isNotEmpty && feed.searchGroups.isEmpty) {
+      for (final book in books) {
+        grouped[classifySearchBook(book)]!.add(book);
+      }
+    }
+    final showCategories = feed.query.isNotEmpty && feed.searchGroups.isEmpty;
+    final entries = <Object>[];
+    if (showCategories) {
+      for (final category in SearchMediaCategory.values) {
+        final bucket = grouped[category]!;
+        if (bucket.isEmpty) continue;
+        entries.add(category);
+        entries.addAll(bucket);
+      }
+    } else {
+      entries.addAll(books);
+    }
     if (books.isEmpty &&
         feed.query.isEmpty &&
         onRecall != null &&
@@ -5228,6 +5291,7 @@ class InlineSearchResults extends StatelessWidget {
       onNotification: (notification) {
         if (notification.depth == 0 &&
             !feed.loading &&
+            !feed.searchStopped &&
             feed.hasMore &&
             feed.error == null &&
             notification.metrics.extentAfter < 400) {
@@ -5250,7 +5314,7 @@ class InlineSearchResults extends StatelessWidget {
             22,
             MediaQuery.paddingOf(context).bottom + 32,
           ),
-          itemCount: books.length + 2,
+          itemCount: entries.length + 2,
           itemBuilder: (context, index) {
             if (index == 0) {
               return LoadedContentItem(
@@ -5302,6 +5366,27 @@ class InlineSearchResults extends StatelessWidget {
                           ),
                         ),
                       ],
+                      if (feed.searchStopped && !feed.loading) ...[
+                        const SizedBox(height: 8),
+                        AppText(
+                          '已停止搜索，已保留找到的结果',
+                          key: const ValueKey('source-search-stopped'),
+                          style: TextStyle(
+                            fontSize: 13,
+                            color: Theme.of(
+                              context,
+                            ).colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                        Align(
+                          alignment: Alignment.centerLeft,
+                          child: GlassTextButton(
+                            key: const ValueKey('source-search-resume'),
+                            onPressed: feed.retry,
+                            child: const AppText('继续搜索'),
+                          ),
+                        ),
+                      ],
                       if (feed.searchNotice case final notice?) ...[
                         const SizedBox(height: 8),
                         AppText(
@@ -5320,6 +5405,19 @@ class InlineSearchResults extends StatelessWidget {
                           child: GlassTextButton(
                             onPressed: feed.loading ? null : feed.refresh,
                             child: const AppText('重试搜索'),
+                          ),
+                        ),
+                      ],
+                      if (feed.resultLimitReached && !feed.loading) ...[
+                        const SizedBox(height: 8),
+                        AppText(
+                          '搜索结果较多，已先保留最相关的前 1000 条',
+                          key: const ValueKey('search-truncated-hint'),
+                          style: TextStyle(
+                            fontSize: 13,
+                            color: Theme.of(
+                              context,
+                            ).colorScheme.onSurfaceVariant,
                           ),
                         ),
                       ],
@@ -5352,10 +5450,39 @@ class InlineSearchResults extends StatelessWidget {
                 ),
               );
             }
-            if (index == books.length + 1) {
+            if (index == entries.length + 1) {
               return FeedFooter(feed: feed, horizontalPadding: 0);
             }
-            final book = books[index - 1];
+            final entry = entries[index - 1];
+            if (entry is SearchMediaCategory) {
+              return Padding(
+                padding: const EdgeInsets.only(top: 16, bottom: 8, left: 6),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: AppText(
+                        entry.label,
+                        key: ValueKey('search-category-${entry.name}'),
+                        style: const TextStyle(
+                          fontWeight: FontWeight.w600,
+                          fontSize: 16,
+                        ),
+                      ),
+                    ),
+                    AppText(
+                      '${grouped[entry]!.length} 个结果',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: Theme.of(
+                          context,
+                        ).colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            }
+            final book = entry as Novel;
             return LoadedContentItem(
               key: ValueKey(book.id),
               index: index,
@@ -5503,6 +5630,18 @@ class _SearchGroupFooter extends StatelessWidget {
               ),
             ),
             GlassTextButton(onPressed: feed.retry, child: const AppText('重试')),
+          ] else if (feed.searchStopped) ...[
+            AppText(
+              '已停止搜索，已保留找到的结果',
+              style: TextStyle(
+                fontSize: 13,
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
+              ),
+            ),
+            GlassTextButton(
+              onPressed: feed.retry,
+              child: const AppText('继续搜索'),
+            ),
           ] else if (feed.searchNotice case final notice?) ...[
             AppText(
               notice,
@@ -11526,9 +11665,11 @@ class _ReaderPageState extends State<ReaderPage>
       text,
       _readerPreferences.chineseConversion,
     );
+    // 视频书源返回的正文往往就是一条直链，转成带标记的段落交给视频舞台。
+    final formatted = markReaderVideoUrls(converted);
     return _readerPreferences.compressPunctuation
-        ? compressReaderPunctuation(converted)
-        : converted;
+        ? compressReaderPunctuation(formatted)
+        : formatted;
   }
 
   void _prefetchAdjacent() {
@@ -16094,7 +16235,21 @@ class _ReaderPageState extends State<ReaderPage>
                   children: [
                     DefaultTextStyle.merge(
                       style: TextStyle(color: prefs.foreground(dark)),
-                      child: _paginated && !ready && !failed
+                      child: ready && content.videoUrl != null
+                          ? ReaderVideoStage(
+                              url: content.videoUrl!,
+                              title: chapter.title,
+                              bookTitle: _sourceBook.title,
+                              background: prefs.background(dark),
+                              foreground: prefs.foreground(dark),
+                              onPrevious: _chapter > 0
+                                  ? () => _go(_chapter - 1)
+                                  : null,
+                              onNext: _chapter + 1 < _sourceBook.chapters.length
+                                  ? () => _go(_chapter + 1)
+                                  : null,
+                            )
+                          : _paginated && !ready && !failed
                           ? ReaderPageSkeleton(
                               title: chapter.title,
                               padding: pagedPadding,

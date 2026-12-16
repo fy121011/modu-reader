@@ -44,6 +44,7 @@ class SubscriptionPage extends StatefulWidget {
 
 class _SubscriptionPageState extends State<SubscriptionPage> {
   static const _key = 'subscription.sources.v1';
+  static const _defaultSeededKey = 'subscription.defaults.v1';
   final _search = TextEditingController();
   final _feeds = <Uri, SubscriptionFeed>{};
   final _definitions = <Uri, Map<String, dynamic>>{};
@@ -89,6 +90,20 @@ class _SubscriptionPageState extends State<SubscriptionPage> {
                 '${row['uri'] ?? ''}': row,
             }
           : throw const FormatException('订阅数据格式错误');
+      final defaultSeeded =
+          await _preferences.getBool(_defaultSeededKey) ?? false;
+      if (!defaultSeeded) {
+        final defaultUri = defaultLegadoSubscription193['sourceUrl'] as String;
+        if (!entries.containsKey(defaultUri)) {
+          entries[defaultUri] = {
+            'uri': defaultUri,
+            'title': defaultLegadoSubscription193['sourceName'],
+            'legadoSource': defaultLegadoSubscription193,
+          };
+          await _preferences.setString(_key, jsonEncode(entries));
+        }
+        await _preferences.setBool(_defaultSeededKey, true);
+      }
       if (!mounted) return;
       setState(() {
         _definitions.clear();

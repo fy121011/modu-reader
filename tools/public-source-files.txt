@@ -337,7 +337,6 @@ assets/report/scene-manifest.json
 assets/tokenizer/jieba-1.0.1.dgz
 CHANGELOG.md
 docs/BOOK_DETAIL_BUTTONS.md
-docs/阅读器_标题与排版_对标RM.md
 docs/BOOK_SOURCES.md
 docs/CLOUD_IMPORT.md
 docs/fanqie-embedded-core.md
@@ -373,8 +372,6 @@ docs/READER.md
 docs/READING_STATISTICS.md
 docs/READING_WIDGETS.md
 docs/RELEASING.md
-docs/RM2.3.5B3_对照改造方案.md
-docs/RM2.3.5B3_文件处理方式分析.md
 docs/SEARCH.md
 docs/THIRD_PARTY.md
 docs/TOUCH_FINGERPRINT.md
@@ -1246,7 +1243,6 @@ third_party/liquid_glass_easy/PATCHES.md
 third_party/liquid_glass_easy/pubspec.yaml
 third_party/liquid_glass_easy/README.md
 tool/subset_splash_font.py
-tools/build_chinese_dictionary.py
 tools/build_project_site.py
 tools/check_public_source.py
 tools/export_public_source.py
@@ -1299,6 +1295,8 @@ lib/embedded_browser_page.dart
 lib/reader_recall.dart
 lib/reader_recall_index.dart
 lib/subscription_opml.dart
+lib/reader_video.dart
+lib/search_media_category.dart
 patches/git-log.txt
 patches/v1.0.7-相对基线.diff
 patches/打包说明.txt
@@ -1425,3 +1423,5 @@ test/reader_chapter_title_test.dart
 test/reader_pre_download_test.dart
 test/reader_recall_index_test.dart
 test/reading_bookmarks_test.dart
+test/book_source_seed_test.dart
+test/search_stop_and_category_test.dart

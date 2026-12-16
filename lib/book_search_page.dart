@@ -102,15 +102,42 @@ class _BookSearchPageState extends State<BookSearchPage> {
             22,
             6,
           ),
-          child: AppSearchField(
-            inputKey: const ValueKey('book-search-input'),
-            controller: _text,
-            focusNode: _focus,
-            hint: '搜索书名或作者',
-            onChanged: _edited,
-            onSubmitted: (value) {
-              _feed.searchFor(value);
-              _focus.unfocus();
+          child: AnimatedBuilder(
+            animation: _feed,
+            builder: (context, _) {
+              final showStop =
+                  (_feed.loading || _feed.searchStopped) &&
+                  _feed.query.isNotEmpty;
+              return AppSearchField(
+                inputKey: const ValueKey('book-search-input'),
+                controller: _text,
+                focusNode: _focus,
+                hint: '搜索书名或作者',
+                onChanged: _edited,
+                onSubmitted: (value) {
+                  _feed.searchFor(value);
+                  _focus.unfocus();
+                },
+                trailing: showStop
+                    ? SizedBox(
+                        width: 44,
+                        height: 46,
+                        child: ArchiveIconButton(
+                          key: const ValueKey('book-search-stop'),
+                          tooltip: _feed.searchStopped ? '继续搜索' : '停止搜索',
+                          onPressed: _feed.searchStopped
+                              ? () => unawaited(_feed.retry())
+                              : _feed.stopSearch,
+                          icon: ArchiveIcon(
+                            _feed.searchStopped
+                                ? CupertinoIcons.play_circle
+                                : CupertinoIcons.stop_circle,
+                            size: 18,
+                          ),
+                        ),
+                      )
+                    : null,
+              );
             },
           ),
         ),

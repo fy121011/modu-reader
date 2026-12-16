@@ -17,6 +17,51 @@ class BookSourceCandidateSearchResult {
   final int totalSources;
 }
 
+/// 书源体检（单源探测）的结论。
+enum BookSourceProbeStatus {
+  /// 搜索在阈值内返回且命中结果。
+  ok,
+
+  /// 搜索成功但响应很慢（超过体检的慢源阈值）。
+  slow,
+
+  /// 请求超过探测超时（默认 3 秒）。
+  timeout,
+
+  /// 规则报错、未配置搜索地址、或搜索没有结果。
+  failed,
+}
+
+/// 单个书源的探测结果。[label] 直接给界面展示「正常 / 慢源 / 超时 / 失效」。
+class BookSourceProbeResult {
+  const BookSourceProbeResult({
+    required this.status,
+    required this.millis,
+    this.message = '',
+  });
+
+  final BookSourceProbeStatus status;
+  final int millis;
+  final String message;
+
+  bool get healthy => status == BookSourceProbeStatus.ok;
+
+  String get label => switch (status) {
+    BookSourceProbeStatus.ok => '正常',
+    BookSourceProbeStatus.slow => '慢源',
+    BookSourceProbeStatus.timeout => '超时',
+    BookSourceProbeStatus.failed => '失效',
+  };
+
+  /// 界面分类排序：失效 → 超时 → 慢源 → 正常。
+  int get order => switch (status) {
+    BookSourceProbeStatus.failed => 0,
+    BookSourceProbeStatus.timeout => 1,
+    BookSourceProbeStatus.slow => 2,
+    BookSourceProbeStatus.ok => 3,
+  };
+}
+
 /// UI-facing contract for the app-owned book source library.
 ///
 /// Keeping this separate from the repository lets the existing pages discover
@@ -40,6 +85,17 @@ abstract interface class BookSourceLibrary {
     required bool Function() cancelled,
     required void Function(String) onStage,
   });
+
+  /// 书源体检：只做一次搜索探测（默认 3 秒超时），不改书源状态、不记健康账。
+  ///
+  /// 用于「书源体检」面板逐源探测并按「失效 / 超时 / 慢源 / 正常」分类。
+  Future<BookSourceProbeResult> probeTextSource(
+    BookSource source,
+    String keyword, {
+    Duration timeout,
+    bool Function()? cancelled,
+    void Function(String)? onStage,
+  });
   Future<BookSourceImportResult> importSources(String text);
   Future<BookSourceImportResult> importFromUrl(String url);
   Future<void> updateSource(BookSource source);
@@ -60,6 +116,9 @@ abstract interface class BookSourceLibrary {
   bool get autoPruneFailures;
   int get autoPruneStrikes;
   int strikesFor(String key);
+
+  /// 连续慢源（响应慢且 0 命中）的轮数，与连续失败共用自动移除阈值。
+  int slowStrikesFor(String key);
 
   /// 最近一次自动移除的书源名；界面读完应调用 [acknowledgeAutoPruned]。
   ValueListenable<List<String>> get autoPrunedSources;

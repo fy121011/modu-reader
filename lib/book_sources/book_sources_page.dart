@@ -477,7 +477,7 @@ class _BookSourcesPageState extends State<BookSourcesPage> {
             ),
           if (_visibleSources.isNotEmpty)
             GlassMenuItem(
-              label: '校验当前列表',
+              label: '书源体检',
               icon: CupertinoIcons.checkmark_circle,
               order: 6,
               onPressed: () => Navigator.pop(menu, 'validate'),
@@ -2473,7 +2473,7 @@ class _SearchConcurrencySheetState extends State<_SearchConcurrencySheet> {
         AppText(
           '整轮书源搜索时同时在飞的请求数上限。书源越多、档位越高，首屏出结果越快，'
           '整轮也越早跑完；代价是手机更热、内存占用更高，个别站点可能限流。'
-          '单源搜索超时固定为 8 秒，卡死的书源不会占着名额等满 15 秒。',
+          '单源搜索超时固定为 5 秒，卡死的书源不会占着名额等满 15 秒，并计入健康记录。',
           style: TextStyle(fontSize: 12, height: 1.5, color: muted),
         ),
         const SizedBox(height: 18),
@@ -2582,11 +2582,13 @@ class _AutoPruneSheetState extends State<_AutoPruneSheet> {
     final muted = scheme.onSurfaceVariant;
     final enabled = library.autoPruneFailures;
     final strikes = library.autoPruneStrikes;
-    final watching = <(BookSource, int)>[
-      for (final source in library.sources)
-        if (library.strikesFor(source.key) case final count when count > 0)
-          (source, count),
-    ]..sort((a, b) => b.$2.compareTo(a.$2));
+    final watching = <(BookSource, int, int)>[];
+    for (final source in library.sources) {
+      final fail = library.strikesFor(source.key);
+      final slow = library.slowStrikesFor(source.key);
+      if (fail > 0 || slow > 0) watching.add((source, fail, slow));
+    }
+    watching.sort((a, b) => (b.$2 + b.$3).compareTo(a.$2 + a.$3));
 
     return ListView(
       padding: const EdgeInsets.fromLTRB(24, 8, 24, 24),
@@ -2594,8 +2596,9 @@ class _AutoPruneSheetState extends State<_AutoPruneSheet> {
         const ArchiveSection(title: '失效书源自动清理', code: 'SOURCE / PRUNE'),
         const SizedBox(height: 12),
         AppText(
-          '整轮搜索结束后，连续失败达到次数的书源会从书源库移除；中途手动停止的那一轮不计入。'
-          '被移除的书源可以在「从链接导入」后重新加回来。',
+          '每个书源跑完就地记账，不用等整轮结束：连续搜索失败或连续超时达到次数后自动从书源库移除；'
+          '连续多轮响应超过 4 秒且 0 命中的慢源同样按这个次数清理。'
+          '中途手动停止不影响已经跑完的书源计入。被移除的书源可以在「从链接导入」后重新加回来。',
           style: TextStyle(fontSize: 12, height: 1.5, color: muted),
         ),
         const SizedBox(height: 18),
@@ -2613,7 +2616,7 @@ class _AutoPruneSheetState extends State<_AutoPruneSheet> {
                     const SizedBox(height: 6),
                     AppText(
                       enabled
-                          ? '正在统计每个书源的连续失败次数。'
+                          ? '正在统计每个书源的连续失败/超时与连续慢源次数。'
                           : '只记录次数，不会自动移除书源（对应阅读里「失效书源自动删除」的开关）',
                       style: TextStyle(fontSize: 12, height: 1.4, color: muted),
                     ),
@@ -2688,7 +2691,7 @@ class _AutoPruneSheetState extends State<_AutoPruneSheet> {
           ],
         ),
         const SizedBox(height: 24),
-        ArchiveSection(title: '当前失败计数', code: 'SOURCE / STRIKES'),
+        ArchiveSection(title: '当前失败/慢源计数', code: 'SOURCE / STRIKES'),
         const SizedBox(height: 10),
         if (watching.isEmpty)
           AppText(
@@ -2700,7 +2703,7 @@ class _AutoPruneSheetState extends State<_AutoPruneSheet> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                for (final (index, (source, count))
+                for (final (index, (source, fail, slow))
                     in watching.take(10).indexed) ...[
                   if (index > 0) const Divider(height: 22),
                   Row(
@@ -2714,7 +2717,10 @@ class _AutoPruneSheetState extends State<_AutoPruneSheet> {
                         ),
                       ),
                       AppText(
-                        '$count / $strikes',
+                        [
+                          if (fail > 0) '失败 $fail / $strikes',
+                          if (slow > 0) '慢源 $slow / $strikes',
+                        ].join('　'),
                         style: TextStyle(fontSize: 12, color: muted),
                       ),
                     ],
@@ -2724,7 +2730,7 @@ class _AutoPruneSheetState extends State<_AutoPruneSheet> {
                   Padding(
                     padding: const EdgeInsets.only(top: 10),
                     child: AppText(
-                      '另有 ${watching.length - 10} 个书源累计过失败。',
+                      '另有 ${watching.length - 10} 个书源累计过失败或慢源。',
                       style: TextStyle(fontSize: 12, color: muted),
                     ),
                   ),
@@ -2748,9 +2754,17 @@ class _SourceCheckSheet extends StatefulWidget {
 
 class _SourceCheckSheetState extends State<_SourceCheckSheet> {
   final _query = TextEditingController(text: '我的');
-  final _results = <String>[];
+  final _results = <String, BookSourceProbeResult>{};
   Object? _run;
   String _status = '';
+  bool _deleting = false;
+
+  static const _categories = <(BookSourceProbeStatus, String)>[
+    (BookSourceProbeStatus.failed, '失效'),
+    (BookSourceProbeStatus.timeout, '超时'),
+    (BookSourceProbeStatus.slow, '慢源'),
+    (BookSourceProbeStatus.ok, '正常'),
+  ];
 
   @override
   void dispose() {
@@ -2769,19 +2783,23 @@ class _SourceCheckSheetState extends State<_SourceCheckSheet> {
       _results.clear();
       _status = '';
     });
+    await widget.library.prepare();
     for (final source in widget.sources) {
-      final result = await widget.library.checkTextSource(
+      if (cancelled()) return;
+      final result = await widget.library.probeTextSource(
         source,
         term,
+        timeout: const Duration(seconds: 3),
         cancelled: cancelled,
         onStage: (stage) => setState(() => _status = '${source.name} · $stage'),
       );
-      if (cancelled() || result == null) return;
-      setState(() => _results.add(result));
+      if (cancelled()) return;
+      if (result.message == '已取消') return;
+      setState(() => _results[source.key] = result);
     }
     setState(() {
       _run = null;
-      _status = '校验完成';
+      _status = '体检完成';
     });
   }
 
@@ -2790,63 +2808,154 @@ class _SourceCheckSheetState extends State<_SourceCheckSheet> {
     _status = '已停止，未完成的书源不计入结果';
   });
 
-  @override
-  Widget build(BuildContext context) => ListView.separated(
-    padding: const EdgeInsets.fromLTRB(24, 8, 24, 24),
-    itemCount: _results.length + 1,
-    separatorBuilder: (_, _) => const SizedBox(height: 14),
-    itemBuilder: (context, index) {
-      if (index == 0) {
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            const ArchiveSection(title: '文字书源校验', code: 'SOURCE / VALIDATION'),
-            const SizedBox(height: 12),
-            const AppText('逐源搜索并读取首本书的详情、目录和首章。优先用源内校验词；未命中不代表失效，不会更改分组或启用状态。'),
-            const SizedBox(height: 14),
-            TextField(
-              controller: _query,
-              enabled: _run == null,
-              onChanged: (_) => setState(() {}),
-              onSubmitted: (_) => _start(),
-              decoration: const InputDecoration(labelText: '默认校验关键词'),
-            ),
-            const SizedBox(height: 14),
-            AppText('已校验 ${_results.length}/${widget.sources.length}　$_status'),
-            const SizedBox(height: 8),
-            GlassTextButton(
-              onPressed: _run != null
-                  ? _stop
-                  : (_query.text.trim().isEmpty ? null : _start),
-              child: AppText(_run != null ? '停止校验' : '开始校验'),
-            ),
-          ],
-        );
+  Future<void> _delete(Iterable<String> keys) async {
+    final targets = keys.toList();
+    if (targets.isEmpty || _deleting) return;
+    setState(() => _deleting = true);
+    try {
+      await widget.library.removeSources(targets);
+      if (!mounted) return;
+      setState(() {
+        for (final key in targets) {
+          _results.remove(key);
+        }
+      });
+      showNovelFeedback(context, '已删除 ${targets.length} 个书源', haptic: HapticCue.success);
+    } catch (_) {
+      if (mounted) {
+        showNovelFeedback(context, '删除失败，请重试', haptic: HapticCue.error);
       }
-      return ContentPanel(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+    } finally {
+      if (mounted) setState(() => _deleting = false);
+    }
+  }
+
+  bool _alive(BookSource source) =>
+      widget.library.sources.any((item) => item.key == source.key);
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final muted = scheme.onSurfaceVariant;
+    final done = _results.length;
+    final total = widget.sources.length;
+    final unhealthy = [
+      for (final source in widget.sources)
+        if (_results[source.key] case final result?
+            when result.status != BookSourceProbeStatus.ok && _alive(source))
+          source.key,
+    ];
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(24, 8, 24, 24),
+      children: [
+        const ArchiveSection(title: '书源体检', code: 'SOURCE / HEALTH'),
+        const SizedBox(height: 12),
+        const AppText(
+          '逐源发一次搜索探测（单源超时 3 秒），按结果分成「失效 / 超时 / 慢源 / 正常」。'
+          '体检只读，不会更改启用状态；确认后的失效源可以一键删除。',
+        ),
+        const SizedBox(height: 14),
+        TextField(
+          controller: _query,
+          enabled: _run == null,
+          onChanged: (_) => setState(() {}),
+          onSubmitted: (_) => _start(),
+          decoration: const InputDecoration(labelText: '默认校验关键词'),
+        ),
+        const SizedBox(height: 14),
+        AppText('已体检 $done/$total　$_status'),
+        const SizedBox(height: 8),
+        Row(
           children: [
-            AppText(
-              widget.sources[index - 1].name,
-              style: const TextStyle(fontWeight: FontWeight.w600),
-            ),
-            const SizedBox(height: 4),
-            AppText(
-              _results[index - 1],
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: 12,
-                height: 1.4,
-                color: Theme.of(context).colorScheme.onSurfaceVariant,
+            Expanded(
+              child: GlassTextButton(
+                onPressed: _run != null
+                    ? _stop
+                    : (_query.text.trim().isEmpty ? null : _start),
+                child: AppText(_run != null ? '停止体检' : '开始体检'),
               ),
             ),
+            if (unhealthy.isNotEmpty) ...[
+              const SizedBox(width: 12),
+              Expanded(
+                child: GlassTextButton(
+                  key: const ValueKey('source-probe-delete-all'),
+                  onPressed: _deleting ? null : () => _delete(unhealthy),
+                  child: AppText('删除 ${unhealthy.length} 个问题源'),
+                ),
+              ),
+            ],
           ],
         ),
-      );
-    },
-  );
+        for (final (status, title) in _categories) ...[
+          Builder(
+            builder: (context) {
+              final rows = [
+                for (final source in widget.sources)
+                  if (_results[source.key] case final result?
+                      when result.status == status && _alive(source))
+                    (source, result),
+              ];
+              if (rows.isEmpty) return const SizedBox.shrink();
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const SizedBox(height: 22),
+                  ArchiveSection(
+                    title: '$title（${rows.length}）',
+                    code: 'SOURCE / ${status.name.toUpperCase()}',
+                  ),
+                  const SizedBox(height: 10),
+                  for (final (source, result) in rows) ...[
+                    ContentPanel(
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                AppText(
+                                  source.name,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(fontWeight: FontWeight.w600),
+                                ),
+                                const SizedBox(height: 4),
+                                AppText(
+                                  '${result.label} · ${result.millis} ms'
+                                  '${result.message.isEmpty ? '' : ' · ${result.message}'}',
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(fontSize: 12, height: 1.4, color: muted),
+                                ),
+                              ],
+                            ),
+                          ),
+                          if (status != BookSourceProbeStatus.ok) ...[
+                            const SizedBox(width: 8),
+                            IconButton(
+                              key: ValueKey('source-probe-delete-${source.key}'),
+                              tooltip: '删除该书源',
+                              icon: const Icon(Icons.delete_outline, size: 20),
+                              onPressed: _deleting
+                                  ? null
+                                  : () => _delete([source.key]),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                  ],
+                ],
+              );
+            },
+          ),
+        ],
+      ],
+    );
+  }
 }
 
 class _SourceDebugSheet extends StatefulWidget {

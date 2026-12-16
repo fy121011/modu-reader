@@ -74,8 +74,8 @@ internal class BookSource(private val raw: JSONObject) {
         else -> 0
     }
     val supported: Boolean
-        get() = type == 0 || type == 3 || (!content.content.isNullOrBlank() &&
-            (type == 1 || type == 4 || type == 2))
+        get() = type == 0 || type == 3 || type == 4 || (!content.content.isNullOrBlank() &&
+            (type == 1 || type == 2))
     val searchUrl: String = raw.optString("searchUrl").trim()
     val exploreUrl: String = raw.optString("exploreUrl").trim()
     val loginUrl: String? = raw.stringOrNull("loginUrl")

@@ -1,5 +1,6 @@
 import 'catalog.dart';
 import 'official_books.dart';
+import 'search_media_category.dart';
 
 /// 将同一本书在不同书源中的结果合并为一行，并保持 Legado 的搜索排序语义。
 class NovelSearchMerger {
@@ -13,10 +14,17 @@ class NovelSearchMerger {
   final Map<String, String> _urlIndex = {};
   final Set<String> _pinned = {};
   final Map<String, int> _pinnedOrder = {};
+  final Set<String> _seenKeys = {};
   var _nextOrder = 0;
   var _resultLimitReached = false;
+  var _totalFound = 0;
+  List<Novel>? _cache;
+  var _dirty = true;
 
   int get count => _books.length;
+
+  /// 合并去重后累计发现的不同书籍数量（截断保留前仍累计），用于和进度行保持同一口径。
+  int get totalFound => _totalFound;
   bool get resultLimitReached => _resultLimitReached;
 
   List<Novel> merge(
@@ -32,7 +40,10 @@ class NovelSearchMerger {
         pin: _officialRank(book) < OfficialBookService.searchSites.length,
       );
     }
-    return _sortedItems();
+    final cached = _cache;
+    if (!_dirty && cached != null) return cached;
+    _dirty = false;
+    return _cache = _sortedItems();
   }
 
   void _mergeBook(Novel book, {required bool pin}) {
@@ -41,17 +52,37 @@ class NovelSearchMerger {
     final key = existingKey ?? _bookKey(book);
     final current = _books[key];
     if (current == null) {
+      // 超出上限被截掉的普通结果已经计入 totalFound，不再重新加入，避免每次进度
+      // 回调都重新排序、反复进出前 1000 条；官网置顶结果允许重新进入。
+      final firstSeen = _seenKeys.add(key);
+      if (!firstSeen && !pin) return;
+      if (firstSeen) _totalFound++;
       _books[key] = _MergedSearchBook(book, _nextOrder++);
+      _dirty = true;
     } else if (pin &&
         (!_pinned.contains(key) ||
             _officialRank(book) <= _officialRank(current.novel))) {
-      // 官网结果与书源命中同一本书时，保留官网的书籍信息作为展示行。
-      current.novel = book;
+      if (!identical(current.novel, book)) {
+        // 官网结果与书源命中同一本书时，保留官网的书籍信息作为展示行。
+        current.novel = book;
+        _dirty = true;
+      }
     }
-    _books[key]!.origins.add(_origin(book));
-    if (urlKey != null) _urlIndex[urlKey] = key;
+    final merged = _books[key]!;
+    final addedOrigin = merged.origins.add(_origin(book));
+    if (addedOrigin && merged.origins.length > 1 && merged.bucket(_query) != 3) {
+      // 来源数只在精确、标签、包含三组参与排序，其余结果保持发现顺序。
+      _dirty = true;
+    }
+    if (urlKey != null && _urlIndex[urlKey] != key) {
+      _urlIndex[urlKey] = key;
+      _dirty = true;
+    }
     if (pin) {
-      if (_pinned.add(key)) _pinnedOrder[key] = _pinnedOrder.length;
+      if (_pinned.add(key)) {
+        _pinnedOrder[key] = _pinnedOrder.length;
+        _dirty = true;
+      }
     }
   }
 
@@ -104,12 +135,15 @@ class NovelSearchMerger {
       final retainedKeys = {for (final row in retained) row.key};
       _books.removeWhere((key, _) => !retainedKeys.contains(key));
       _urlIndex.removeWhere((_, key) => !retainedKeys.contains(key));
+      _pinned.removeWhere((key) => !retainedKeys.contains(key));
+      _pinnedOrder.removeWhere((key, _) => !retainedKeys.contains(key));
       return List.unmodifiable(retained.map((row) => row.value.novel));
     }
     return List.unmodifiable(sortedRows.map((row) => row.value.novel));
   }
 
   static String _bookKey(Novel book) =>
+      '${classifySearchBook(book).name}\u0000'
       '${_normalize(book.title)}\u0000${_normalize(book.author)}';
 
   static String? _bookUrlKey(Novel book) {
