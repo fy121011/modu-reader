@@ -103,15 +103,28 @@ void main() {
     });
 
     tearDown(() async {
+      // Windows 下刚写入的文件句柄（或杀毒扫描）可能短暂占用目录，重试几次再删。
+      for (var attempt = 0; attempt < 15; attempt++) {
+        try {
+          if (await dir.exists()) await dir.delete(recursive: true);
+          return;
+        } on FileSystemException {
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+        }
+      }
       if (await dir.exists()) await dir.delete(recursive: true);
     });
 
     Future<void> waitForCompaction() => _waitUntil(() {
-      final base = File('${dir.path}/identities.json');
-      final journal = File('${dir.path}/identities.journal');
-      return base.existsSync() &&
-          journal.existsSync() &&
-          journal.lengthSync() == 0;
+      try {
+        final base = File('${dir.path}/identities.json');
+        final journal = File('${dir.path}/identities.journal');
+        return base.existsSync() &&
+            journal.existsSync() &&
+            journal.lengthSync() == 0;
+      } on FileSystemException {
+        return false;
+      }
     });
 
     test('运行期只追加增量日志，重启回放并异步压缩后数据完整', () async {

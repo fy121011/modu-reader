@@ -479,7 +479,6 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
         final book = widget.books[index % widget.books.length];
         final library = widget.library;
         final read = library?.hasRead(book.id) == true;
-        final direct = library?.directReadingOn(widget.entry) == true;
         final chapter = library?.chapterForNovel(book) ?? 0;
         final count = book.chapters.isEmpty
             ? book.chapterCount
@@ -625,10 +624,8 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
                 alignment: Alignment.centerLeft,
                 child: GlassPillButton(
                   key: const ValueKey('archive-shelf-wide-open'),
-                  icon: direct
-                      ? CupertinoIcons.play_fill
-                      : CupertinoIcons.arrow_up_right,
-                  label: direct ? (read ? '继续阅读' : '开始阅读') : '查看详情',
+                  icon: CupertinoIcons.arrow_up_right,
+                  label: '查看详情',
                   onPressed: () => _open(_pose.focus.round()),
                 ),
               ),

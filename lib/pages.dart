@@ -1490,23 +1490,8 @@ void openDetail(
     );
     return;
   }
-  if (state.directReadingOn(entry) && !forceDetails) {
-    unawaited(
-      pushNovelPage<void>(
-        context,
-        ReaderLoaderPage(
-          novel: novel,
-          state: state,
-          repository: repository,
-          fromCache: fromCache,
-          promptAddToShelfOnExit: promptAddToShelfOnExit,
-        ),
-        reduceMotion: state.reduceMotion,
-        slot: ('reader-entry', novel.id),
-      ),
-    );
-    return;
-  }
+  // 详情页始终作为点书的入口：「点书直接阅读」曾把这里直接换成阅读器，
+  // 让详情/简介/换源整页消失，现恢复为先看详情页，再从详情页进入阅读。
   if (LibraryWorkspace.open(
     context,
     novel.id,
@@ -4385,39 +4370,6 @@ class SettingsPage extends StatelessWidget {
             onChanged: state.setForcePortrait,
           ),
           const Divider(height: 22),
-          _toggleSetting(
-            context,
-            keyName: 'settings-direct-reading',
-            icon: CupertinoIcons.book_fill,
-            title: '点书直接阅读',
-            description: '选择适用页面（可多选），从上次位置继续',
-            value: state.directReading,
-            onChanged: state.setDirectReading,
-          ),
-          if (state.directReading)
-            Padding(
-              padding: const EdgeInsets.only(top: 8, left: 36),
-              child: Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  for (final page in ReadingEntry.values)
-                    GlassTextButton(
-                      key: ValueKey('settings-direct-reading-${page.name}'),
-                      selected: state.directReadingOn(page),
-                      onPressed: () => _savePreference(
-                        context,
-                        () => state.setDirectReadingPages({
-                          ...state.directReadingPages.where((p) => p != page),
-                          if (!state.directReadingOn(page)) page,
-                        }),
-                      ),
-                      child: AppText(page.label),
-                    ),
-                ],
-              ),
-            ),
-          const Divider(height: 22),
           GlassSettingMenu<AppStartPage>(
             key: const ValueKey('settings-start-page'),
             icon: CupertinoIcons.house,
@@ -5845,7 +5797,7 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
   bool _cacheOpen = false;
   bool _refreshing = false;
   bool _catalogueOrderSaving = false;
-  bool _summaryExpanded = false;
+  bool _summaryExpanded = true;
   bool _catalogueExpanded = false;
   late bool _catalogueReversed = state
       .readerPreferencesFor(novel.id)
@@ -6095,7 +6047,7 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
     if (oldWidget.novel.id != widget.novel.id ||
         previousSource?.sourceKey != nextSource?.sourceKey ||
         previousSource?.bookUrl != nextSource?.bookUrl) {
-      _summaryExpanded = false;
+      _summaryExpanded = true;
       _switchedNovel = null;
       _catalogueExpanded = false;
     }
@@ -8784,7 +8736,7 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
       _expandedVolumes.clear();
       _directoryVolumeKeys.clear();
       _directoryBook = null;
-      _summaryExpanded = false;
+      _summaryExpanded = true;
       _catalogueExpanded = false;
       _resumeChapter = null;
       _resumeDirectory = null;
@@ -8834,7 +8786,7 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
               _expandedVolumes.clear();
               _directoryVolumeKeys.clear();
               _directoryBook = null;
-              _summaryExpanded = false;
+              _summaryExpanded = true;
               _catalogueExpanded = false;
               _resumeChapter = null;
               _resumeDirectory = null;
@@ -14225,8 +14177,7 @@ class _ReaderPageState extends State<ReaderPage>
           ]),
           builder: (context) {
             final safe = MediaQuery.viewPaddingOf(context);
-            final canOpenDetails =
-                widget.directEntry && widget.state.directReading;
+            final canOpenDetails = widget.directEntry;
             return Padding(
               padding: EdgeInsets.fromLTRB(
                 16 + safe.left,
