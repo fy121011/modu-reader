@@ -92,22 +92,57 @@ class LibrarySourcesRepository extends NovelRepository
       _sourceSearches.clear();
     }
     NovelPage? primaryResult;
-    NovelSearchProgress? latestSourceProgress;
+    var completedSources = 0;
+    var totalSources = 0;
+    final sourceItems = <Novel>[];
+    final sourceDeltaBuffer = <Novel>[];
+    final seenSourceIds = <int>{};
+    final publishedOfficialIds = <int>{};
+    final matchCache = <int, bool>{};
+    final pattern = field == BookSearchField.all
+        ? null
+        : BookSearch(query, field: field);
     final generation = _searchGeneration;
+
+    bool matches(Novel book) {
+      final matcher = pattern;
+      if (matcher == null) return true;
+      return matchCache.putIfAbsent(
+        book.id,
+        () => matcher.matches(
+          title: book.title,
+          author: book.author,
+          tags: book.genre,
+          summary: book.summary,
+          id: '${book.id}',
+        ),
+      );
+    }
+
     void publish() {
-      if (generation == _searchGeneration && current?.call() != false) {
-        onProgress?.call(
-          NovelSearchProgress(
-            items: _officialFirst(
-              primaryResult?.items,
-              latestSourceProgress?.items ?? const [],
-            ),
-            completedSources: latestSourceProgress?.completedSources ?? 0,
-            totalSources: latestSourceProgress?.totalSources ?? 0,
-            officialItems: primaryResult?.items ?? const [],
-          ),
-        );
+      final callback = onProgress;
+      if (callback == null ||
+          generation != _searchGeneration ||
+          current?.call() == false) {
+        sourceDeltaBuffer.clear();
+        return;
       }
+      final officialNow = primaryResult?.items ?? const <Novel>[];
+      final delta = <Novel>[
+        for (final book in officialNow)
+          if (publishedOfficialIds.add(book.id)) book,
+        ...sourceDeltaBuffer,
+      ];
+      sourceDeltaBuffer.clear();
+      callback(
+        NovelSearchProgress(
+          items: _officialFirst(officialNow, sourceItems),
+          completedSources: completedSources,
+          totalSources: totalSources,
+          officialItems: officialNow,
+          deltaItems: List<Novel>.unmodifiable(delta),
+        ),
+      );
     }
 
     void acceptPrimary(NovelPage result) {
@@ -116,26 +151,44 @@ class LibrarySourcesRepository extends NovelRepository
     }
 
     void progress(NovelSearchProgress value) {
-      latestSourceProgress = value;
+      completedSources = value.completedSources;
+      totalSources = value.totalSources;
+      // 只对新出现的源内 ID 做字段过滤（按 query+field 缓存匹配结果），
+      // 不再每次进度都对累计结果全集跑一遍正则归一化。
+      for (final book in value.deltaItems ?? value.items) {
+        if (!seenSourceIds.add(book.id)) continue;
+        if (!matches(book)) continue;
+        sourceItems.add(book);
+        sourceDeltaBuffer.add(book);
+      }
       publish();
+    }
+
+    Future<NovelPage> filteredSourcePage() async {
+      final result = await _sourceSearchPage(
+        query,
+        page,
+        refresh: refresh,
+        onProgress: progress,
+      );
+      final items = pattern == null
+          ? result.items
+          : List<Novel>.unmodifiable(
+              result.items.where(matches).toList(growable: false),
+            );
+      return NovelPage(
+        items: items,
+        page: result.page,
+        totalPages: result.totalPages,
+        totalItems: items.length,
+        searchFailures: result.searchFailures,
+        sourceFailures: result.sourceFailures,
+      );
     }
 
     return _searchPrimaryThenSources(
       () => _searchOfficial(query, field, page, acceptPrimary),
-      () => field == BookSearchField.all
-          ? _sourceSearchPage(
-              query,
-              page,
-              refresh: refresh,
-              onProgress: progress,
-            )
-          : _filteredSourcePage(
-              query,
-              field: field,
-              page: page,
-              refresh: refresh,
-              onProgress: progress,
-            ),
+      filteredSourcePage,
       page,
       current: current,
     );
@@ -219,61 +272,6 @@ class LibrarySourcesRepository extends NovelRepository
         page: page,
         refresh: refresh,
       );
-
-  Future<NovelPage> _filteredSourcePage(
-    String query, {
-    required BookSearchField field,
-    required int page,
-    bool refresh = false,
-    NovelSearchProgressCallback? onProgress,
-  }) async {
-    final pattern = BookSearch(query, field: field);
-    final result = await _sourceSearchPage(
-      query,
-      page,
-      // 下拉刷新（refresh: true）必须穿透到书源层，否则会读到 24 小时的
-      // 搜索结果缓存。
-      refresh: refresh,
-      onProgress: onProgress == null
-          ? null
-          : (progress) => onProgress(
-              NovelSearchProgress(
-                items: progress.items
-                    .where(
-                      (book) => pattern.matches(
-                        title: book.title,
-                        author: book.author,
-                        tags: book.genre,
-                        summary: book.summary,
-                        id: '${book.id}',
-                      ),
-                    )
-                    .toList(growable: false),
-                completedSources: progress.completedSources,
-                totalSources: progress.totalSources,
-              ),
-            ),
-    );
-    final items = result.items
-        .where(
-          (book) => pattern.matches(
-            title: book.title,
-            author: book.author,
-            tags: book.genre,
-            summary: book.summary,
-            id: '${book.id}',
-          ),
-        )
-        .toList(growable: false);
-    return NovelPage(
-      items: items,
-      page: result.page,
-      totalPages: result.totalPages,
-      totalItems: items.length,
-      searchFailures: result.searchFailures,
-      sourceFailures: result.sourceFailures,
-    );
-  }
 
   Future<NovelPage> _sourceSearchPage(
     String query,
@@ -494,7 +492,17 @@ class _SourceSearchSession {
 
   void addListener(NovelSearchProgressCallback listener) {
     final latest = _latest;
-    if (latest != null) listener(latest);
+    if (latest != null) {
+      // 新监听者只回放它尚未见过的全量快照，不能把上一个批次的 delta 当成它的增量。
+      listener(
+        NovelSearchProgress(
+          items: latest.items,
+          completedSources: latest.completedSources,
+          totalSources: latest.totalSources,
+          officialItems: latest.officialItems,
+        ),
+      );
+    }
     if (!_done.isCompleted) _listeners.add(listener);
   }
 

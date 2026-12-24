@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:math' as math;
 
@@ -37,9 +38,9 @@ class BookSourceRepository extends NovelRepository
     this.searchTimeout = const Duration(seconds: 5),
     int? concurrency,
     BookSourceDownloader? downloader,
-  })  : _userConcurrency = concurrency ?? defaultSearchConcurrency,
-        _concurrency = concurrency ?? defaultSearchConcurrency,
-        downloader = downloader ?? BookSourceDownloader();
+  }) : _userConcurrency = concurrency ?? defaultSearchConcurrency,
+       _concurrency = concurrency ?? defaultSearchConcurrency,
+       downloader = downloader ?? BookSourceDownloader();
 
   final BookSourceStore store;
   final BookSourceIdentityStore identities;
@@ -154,6 +155,7 @@ class BookSourceRepository extends NovelRepository
       _searchCache.remove(_searchCache.keys.first);
     }
   }
+
   Future<Map<int, String>>? _fanqieFontMap;
   bool _prepared = false;
   bool _engineAvailable = false;
@@ -798,7 +800,9 @@ class BookSourceRepository extends NovelRepository
         message: message,
       );
     }
-  }  @override
+  }
+
+  @override
   Future<Novel?> importBookReference({
     required String sourceKey,
     String sourceName = '',
@@ -1071,7 +1075,11 @@ class BookSourceRepository extends NovelRepository
     }
     // 三档同时启动，而不是「优先档跑完才轮到中档」——后者会退化成串行。
     // 队列按档位优先级取源，worker 按 [_tierWorkerCounts] 分档。
-    final tiers = _tierSources(ordered, store.statsFor);
+    // 用 ListQueue 头出队，避免上千书源反复 removeAt(0) 搬移数组。
+    final tiers = [
+      for (final tier in _tierSources(ordered, store.statsFor))
+        ListQueue<BookSource>.of(tier),
+    ];
     final clockBySource = <String, int>{};
     final found = <int, Novel>{};
     final failures = <String, Object>{};
@@ -1154,23 +1162,40 @@ class BookSourceRepository extends NovelRepository
     final reportClock = Stopwatch()..start();
     var lastReportedAt = Duration.zero;
     var reportedAny = false;
-    const reportInterval = Duration(milliseconds: 80);
+    const reportInterval = Duration(milliseconds: 120);
+    Timer? reportTimer;
+    final pendingReportItems = <int, Novel>{};
 
-    void report({bool force = false}) {
+    void emitProgress() {
+      reportTimer?.cancel();
+      reportTimer = null;
       if (stopped() || onProgress == null) return;
-      final now = reportClock.elapsed;
-      // The first payload bypasses the throttle: the user is staring at an empty
-      // list, so the very first source to finish should paint immediately
-      // instead of waiting out an 80 ms window that only protects later bursts.
-      if (!force && reportedAny && now - lastReportedAt < reportInterval) return;
-      lastReportedAt = now;
+      lastReportedAt = reportClock.elapsed;
       reportedAny = true;
+      final delta = List<Novel>.unmodifiable(pendingReportItems.values);
+      pendingReportItems.clear();
       onProgress(
         NovelSearchProgress(
           items: List<Novel>.unmodifiable(found.values),
           completedSources: completed,
           totalSources: sources.length,
+          deltaItems: delta,
         ),
+      );
+    }
+
+    void report({bool force = false}) {
+      if (stopped() || onProgress == null) return;
+      final now = reportClock.elapsed;
+      // 首批立即展示；后续所有源共用同一个 120ms 合并窗口（不再按未命中缓存
+      // 逐源强推），窗口内到达的结果合并成一批增量推送，减少 UI 重建次数。
+      if (force || !reportedAny || now - lastReportedAt >= reportInterval) {
+        emitProgress();
+        return;
+      }
+      reportTimer ??= Timer(
+        reportInterval - (now - lastReportedAt),
+        emitProgress,
       );
     }
 
@@ -1180,13 +1205,14 @@ class BookSourceRepository extends NovelRepository
       report(force: completed == sources.length);
       if (completed == sources.length) done.complete();
     }
+
     /// 取下一个待搜书源：先吃本档，本档空了就按「优先 → 中 → 兜底」补位。
     /// 这样优先档排队时永远不会有闲着的 worker，兜底档也不会把前两档饿死
     /// （它只是最后才拿到活，不是等到最后才启动）。
     BookSource? takeNext(int home) {
-      if (tiers[home].isNotEmpty) return tiers[home].removeAt(0);
+      if (tiers[home].isNotEmpty) return tiers[home].removeFirst();
       for (final tier in tiers) {
-        if (tier.isNotEmpty) return tier.removeAt(0);
+        if (tier.isNotEmpty) return tier.removeFirst();
       }
       return null;
     }
@@ -1209,9 +1235,16 @@ class BookSourceRepository extends NovelRepository
               hasMore: cached.hasMore,
             );
           } else {
+            // 原生层按同一时间预算取消 OkHttp 请求；Dart 层多留 500ms 兜底
+            // WebView/JS 等非纯 HTTP 路径，避免 Dart 先超时返回而原生还在跑僵尸请求。
             result = await transport
-                .search(sourceKey: source.key, keyword: term, page: page)
-                .timeout(searchTimeout);
+                .search(
+                  sourceKey: source.key,
+                  keyword: term,
+                  page: page,
+                  timeoutMillis: searchTimeout.inMilliseconds,
+                )
+                .timeout(searchTimeout + const Duration(milliseconds: 500));
           }
           if (stopped()) return;
           if (cached == null) {
@@ -1246,11 +1279,11 @@ class BookSourceRepository extends NovelRepository
           for (final novel in parsed) {
             if (novel == null) continue;
             found[novel.id] = novel;
+            pendingReportItems[novel.id] = novel;
           }
           if (stopped()) return;
-          // 未命中缓存的书源完成即强制推送一次，保证首屏和后续结果及时刷新；
-          // 其余走 80ms 节流。收尾由 finishOne 的强制推送保证。
-          report(force: cached == null);
+          // 所有书源统一走合并节流窗口，窗口内的新增书目随下一次回调增量发出。
+          report();
         } on Object catch (error) {
           if (!stopped()) {
             failures[source.name] = error;
@@ -1284,6 +1317,8 @@ class BookSourceRepository extends NovelRepository
     report(force: true);
     if (stopped() && !done.isCompleted) done.complete();
     await done.future;
+    reportTimer?.cancel();
+    reportTimer = null;
     // 把这一轮每个源的成功/失败/耗时/慢源记账落盘（中途取消也保留已跑完的）。
     await flushHealth();
     if (identical(_activeSearch, run)) {
@@ -1498,8 +1533,13 @@ class BookSourceRepository extends NovelRepository
             );
           } else {
             result = await transport
-                .search(sourceKey: source.key, keyword: term, page: 1)
-                .timeout(searchTimeout);
+                .search(
+                  sourceKey: source.key,
+                  keyword: term,
+                  page: 1,
+                  timeoutMillis: searchTimeout.inMilliseconds,
+                )
+                .timeout(searchTimeout + const Duration(milliseconds: 500));
           }
           if (stopped()) return;
           if (cached == null) {
@@ -2271,7 +2311,9 @@ String _decodeEntities(String value) {
 /// 代理对，避免 `String.fromCharCode` 吐出半个代理项变成 U+FFFD。
 String _characterFromCodePoint(String digits, {required int radix}) {
   final code = int.tryParse(digits, radix: radix);
-  if (code == null || code <= 0 || code > 0x10FFFF) return '&${radix == 16 ? '#x' : '#'}$digits;';
+  if (code == null || code <= 0 || code > 0x10FFFF) {
+    return '&${radix == 16 ? '#x' : '#'}$digits;';
+  }
   return String.fromCharCodes([code]);
 }
 

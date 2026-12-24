@@ -627,11 +627,15 @@ internal class BookSourceEngine(
         sourceKey: String,
         keyword: String,
         page: Int,
+        timeoutMillis: Long? = null,
     ): Map<String, Any?> = http.asSearch {
         val source = requireSource(sourceKey)
         requireTextSource(source)
         val template = source.searchUrl
         if (template.isBlank()) throw IllegalArgumentException("书源没有配置搜索地址")
+        val deadlineMillis = timeoutMillis
+            ?.takeIf { it > 0 }
+            ?.let { System.currentTimeMillis() + it }
         val analyzer = analyzer(source)
         val expanded = resolveAddress(
             source,
@@ -648,13 +652,18 @@ internal class BookSourceEngine(
         if (candidates.isEmpty()) throw IllegalArgumentException("书源搜索地址为空")
         var response: BookSourceResponse? = null
         var lastError: Throwable? = null
-        for (candidate in candidates) {
+        for ((index, candidate) in candidates.withIndex()) {
+            val remainingMillis = deadlineMillis?.let { it - System.currentTimeMillis() }
+            if (remainingMillis != null && remainingMillis <= 0 && index > 0) {
+                throw lastError ?: java.net.SocketTimeoutException("书源搜索超时")
+            }
             try {
                 response = fetchResponse(
                     source,
                     http.requestSpec(source.key, candidate),
                     key = keyword,
                     page = page,
+                    timeoutMillis = remainingMillis ?: timeoutMillis,
                 )
                 break
             } catch (error: Throwable) {
@@ -1872,12 +1881,14 @@ internal class BookSourceEngine(
         book: BookData? = null,
         chapter: ChapterData? = null,
         infoMap: MutableMap<String, String>? = null,
+        timeoutMillis: Long? = null,
     ): BookSourceResponse {
         val resolved = applyRequestJs(source, spec, key, page, book, chapter, infoMap)
         return http.fetch(
             source,
             withSourceHeaders(source, resolved, key, page, book, chapter, infoMap),
             allowUnsuccessful = source.loginCheckJs?.isNotBlank() == true,
+            timeoutMillis = timeoutMillis,
         )
     }
 

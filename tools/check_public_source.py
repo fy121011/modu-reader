@@ -59,6 +59,7 @@ ALLOWED_LOCAL_ONLY = {
     'rust/tests/video_codec_gate.rs',
     'test/book_export_test.dart',
     'test/book_source_seed_test.dart',
+    'test/search_performance_and_identity_test.dart',
     'test/offline_cache_quota_test.dart',
     'test/reader_chapter_title_test.dart',
     'test/reader_pre_download_test.dart',

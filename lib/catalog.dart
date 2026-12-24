@@ -556,12 +556,18 @@ class NovelSearchProgress {
     required this.completedSources,
     required this.totalSources,
     this.officialItems = const [],
+    this.deltaItems,
   });
 
+  /// 截至当前的累计结果快照。只需要增量数据的消费者优先读 [deltaItems]，
+  /// 避免在每个进度事件里重复遍历整份快照。
   final List<Novel> items;
   final int completedSources;
   final int totalSources;
   final List<Novel> officialItems;
+
+  /// 自上一次回调以来新增的书目。为 null 表示数据源只提供累计快照。
+  final List<Novel>? deltaItems;
 }
 
 typedef NovelSearchProgressCallback =

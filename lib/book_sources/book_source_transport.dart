@@ -106,11 +106,13 @@ class BookSourceTransport {
     required String sourceKey,
     required String keyword,
     required int page,
+    int? timeoutMillis,
   }) async {
     final value = await _invoke<Map<Object?, Object?>>('search', {
       'sourceKey': sourceKey,
       'keyword': keyword,
       'page': page,
+      'timeoutMillis': ?timeoutMillis,
     });
     final items = value?['items'];
     return BookSourceSearchPage(

@@ -26,6 +26,11 @@ class BookSourceIdentityStore {
   Future<void>? _loading;
   Future<void> _writes = Future.value();
   Future<void>? _pendingSave;
+  final _dirtyRemovals = <int>{};
+  final _dirtyPuts = <int, BookSourceRef>{};
+
+  /// 增量日志超过 8 MB 才在后台合并进主快照；平时只追加本批变化的条目。
+  static const journalCompactBytes = 8 * 1024 * 1024;
 
   static Future<BookSourceIdentityStore> forApp() async {
     final support = await getApplicationSupportDirectory();
@@ -43,6 +48,21 @@ class BookSourceIdentityStore {
   int? idFor(String sourceKey, String bookUrl) =>
       _idByKey[_key(sourceKey, bookUrl)];
 
+  void _markDirty({
+    Iterable<int> removed = const [],
+    int? putId,
+    BookSourceRef? putRef,
+  }) {
+    for (final id in removed) {
+      _dirtyPuts.remove(id);
+      _dirtyRemovals.add(id);
+    }
+    if (putId != null && putRef != null) {
+      _dirtyRemovals.remove(putId);
+      _dirtyPuts[putId] = putRef;
+    }
+  }
+
   Future<void> remember(
     int id,
     BookSourceRef ref, {
@@ -52,10 +72,14 @@ class BookSourceIdentityStore {
     final key = _key(ref.sourceKey, ref.bookUrl);
     if (identical(_byId[id], ref) && _idByKey[key] == id) return;
     final previous = _idByKey[key];
-    if (previous != null && previous != id) _byId.remove(previous);
+    if (previous != null && previous != id) {
+      _byId.remove(previous);
+      _markDirty(removed: [previous]);
+    }
     _byId[id] = ref;
     _byKey[key] = ref;
     _idByKey[key] = id;
+    _markDirty(putId: id, putRef: ref);
     if (_nextId <= id) _nextId = id + 1;
     if (waitForSave) {
       await _save();
@@ -77,10 +101,14 @@ class BookSourceIdentityStore {
     }
     final key = _key(ref.sourceKey, ref.bookUrl);
     final previousId = _idByKey[key];
-    if (previousId != null && previousId != id) _byId.remove(previousId);
+    if (previousId != null && previousId != id) {
+      _byId.remove(previousId);
+      _markDirty(removed: [previousId]);
+    }
     _byId[id] = ref;
     _byKey[key] = ref;
     _idByKey[key] = id;
+    _markDirty(putId: id, putRef: ref);
     if (_nextId <= id) _nextId = id + 1;
     await _save();
   }
@@ -95,52 +123,126 @@ class BookSourceIdentityStore {
     });
   }
 
+  void _storeLoaded(int id, BookSourceRef ref) {
+    final old = _byId[id];
+    if (old != null) {
+      final oldKey = _key(old.sourceKey, old.bookUrl);
+      if (_idByKey[oldKey] == id) {
+        _idByKey.remove(oldKey);
+        _byKey.remove(oldKey);
+      }
+    }
+    final key = _key(ref.sourceKey, ref.bookUrl);
+    final otherId = _idByKey[key];
+    if (otherId != null && otherId != id) _byId.remove(otherId);
+    _byId[id] = ref;
+    _byKey[key] = ref;
+    _idByKey[key] = id;
+  }
+
+  void _removeLoaded(int id) {
+    final ref = _byId.remove(id);
+    if (ref == null) return;
+    final key = _key(ref.sourceKey, ref.bookUrl);
+    if (_idByKey[key] == id) {
+      _idByKey.remove(key);
+      _byKey.remove(key);
+    }
+  }
+
   Future<void> _load() async {
     final file = _file;
-    if (!await file.exists()) return;
-    if (await file.length() > maxBytes) {
-      throw const FormatException('书源书籍索引超过 64 MB');
-    }
-    final Object? decoded;
-    try {
-      decoded = jsonDecode(await file.readAsString());
-    } on FormatException {
-      throw const FormatException('书源书籍索引不是有效的 JSON');
-    }
-    if (decoded is! Map || decoded['version'] != version) {
-      throw const FormatException('书源书籍索引版本不受支持');
-    }
-    final nextId = decoded['nextId'];
-    if (nextId is int &&
-        nextId >= bookSourceIdStart &&
-        nextId < bookSourceIdEnd) {
-      _nextId = nextId;
-    }
-    final values = decoded['books'];
-    if (values is! List) return;
-    final ids = <int>{};
-    var highestId = 0;
-    for (final value in values) {
-      if (value is! Map) continue;
-      final id = value['id'];
-      if (id is! int || id < bookSourceIdStart || id >= bookSourceIdEnd) {
-        continue;
+    if (await file.exists()) {
+      if (await file.length() > maxBytes) {
+        throw const FormatException('书源书籍索引超过 64 MB');
       }
+      final Object? decoded;
       try {
-        final ref = BookSourceRef.fromJson(value);
-        if (!ids.add(id)) continue;
-        _byId[id] = ref;
-        final key = _key(ref.sourceKey, ref.bookUrl);
-        _byKey[key] = ref;
-        _idByKey[key] = id;
-        if (id > highestId) highestId = id;
+        decoded = jsonDecode(await file.readAsString());
       } on FormatException {
-        continue;
+        throw const FormatException('书源书籍索引不是有效的 JSON');
+      }
+      if (decoded is! Map || decoded['version'] != version) {
+        throw const FormatException('书源书籍索引版本不受支持');
+      }
+      final nextId = decoded['nextId'];
+      if (nextId is int &&
+          nextId >= bookSourceIdStart &&
+          nextId < bookSourceIdEnd) {
+        _nextId = nextId;
+      }
+      final values = decoded['books'];
+      if (values is List) {
+        final ids = <int>{};
+        var highestId = 0;
+        for (final value in values) {
+          if (value is! Map) continue;
+          final id = value['id'];
+          if (id is! int || id < bookSourceIdStart || id >= bookSourceIdEnd) {
+            continue;
+          }
+          try {
+            final ref = BookSourceRef.fromJson(value);
+            if (!ids.add(id)) continue;
+            _storeLoaded(id, ref);
+            if (id > highestId) highestId = id;
+          } on FormatException {
+            continue;
+          }
+        }
+        if (highestId >= _nextId) _nextId = highestId + 1;
       }
     }
-    // 旧索引或手工修改可能留下比 nextId 更大的条目，必须避免重复分配。
-    if (highestId >= _nextId) {
-      _nextId = highestId + 1;
+
+    final journal = _journalFile;
+    if (await journal.exists() && await journal.length() > 0) {
+      if (await journal.length() > maxBytes * 4) {
+        throw const FormatException('书源书籍增量日志过大');
+      }
+      final lines = (await journal.readAsString()).split('\n');
+      var highestId = _nextId - 1;
+      for (final line in lines) {
+        if (line.trim().isEmpty) continue;
+        try {
+          final row = jsonDecode(line);
+          if (row is! Map) continue;
+          final next = row['nextId'];
+          if (next is int &&
+              next >= bookSourceIdStart &&
+              next < bookSourceIdEnd &&
+              next > _nextId) {
+            _nextId = next;
+          }
+          final removes = row['remove'];
+          if (removes is List) {
+            for (final item in removes) {
+              if (item is int) _removeLoaded(item);
+            }
+          }
+          final puts = row['put'];
+          if (puts is List) {
+            for (final item in puts) {
+              if (item is! Map || item['ref'] is! Map) continue;
+              final id = item['id'];
+              if (id is! int ||
+                  id < bookSourceIdStart ||
+                  id >= bookSourceIdEnd) {
+                continue;
+              }
+              final ref = BookSourceRef.fromJson(
+                (item['ref'] as Map).cast<String, Object?>(),
+              );
+              _storeLoaded(id, ref);
+              if (id > highestId) highestId = id;
+            }
+          }
+        } on FormatException {
+          // 掉电时最后一行可能只写了一半；忽略残行，后续压缩会重建干净快照。
+          continue;
+        }
+      }
+      if (highestId >= _nextId) _nextId = highestId + 1;
+      _enqueueCompaction();
     }
   }
 
@@ -189,7 +291,10 @@ class BookSourceIdentityStore {
           next.resourceType != current.resourceType) {
         _byKey[key] = next;
         final id = _idByKey[key];
-        if (id != null) _byId[id] = next;
+        if (id != null) {
+          _byId[id] = next;
+          _markDirty(putId: id, putRef: next);
+        }
         unawaited(_saveQuietly());
       }
       return next;
@@ -215,6 +320,7 @@ class BookSourceIdentityStore {
     _byKey[key] = ref;
     _byId[id] = ref;
     _idByKey[key] = id;
+    _markDirty(putId: id, putRef: ref);
     // Search can use the in-memory id immediately; the debounced writer
     // persists this batch without stalling result processing.
     unawaited(_saveQuietly());
@@ -244,7 +350,10 @@ class BookSourceIdentityStore {
     final key = _key(ref.sourceKey, ref.bookUrl);
     _byKey[key] = next;
     final id = _idByKey[key];
-    if (id != null) _byId[id] = next;
+    if (id != null) {
+      _byId[id] = next;
+      _markDirty(putId: id, putRef: next);
+    }
     if (waitForSave) {
       await _save();
     } else {
@@ -258,25 +367,75 @@ class BookSourceIdentityStore {
     if (pending != null) return pending;
     final completer = Completer<void>();
     _pendingSave = completer.future;
-    // A broad search discovers many books across sources. Coalesce those
-    // mutations into one snapshot instead of rewriting the whole index for
-    // every result on the UI isolate.
-    Timer(const Duration(milliseconds: 300), () {
+    // 只把本批新增/修改的坐标追加到增量日志，不再每 300ms 复制并跨 isolate
+    // 序列化整张身份索引（索引上限 20 万条，全量快照曾造成周期性主线程尖峰）。
+    Timer(const Duration(milliseconds: 250), () {
       _pendingSave = null;
-      // 先固定这一批坐标；字段投影和 JSON 编码留给后台，避免打断切页动画。
-      final snapshot = (nextId: _nextId, books: Map.of(_byId));
+      final puts = Map<int, BookSourceRef>.of(_dirtyPuts);
+      final removals = List<int>.of(_dirtyRemovals);
+      _dirtyPuts.clear();
+      _dirtyRemovals.clear();
+      if (puts.isEmpty && removals.isEmpty) {
+        completer.complete();
+        return;
+      }
+      final nextId = _nextId;
       final result = _writes.then((_) async {
-        final document = await compute(_encodeIdentitySnapshot, snapshot);
-        await _atomicWrite(document);
+        await directory.create(recursive: true);
+        final line =
+            '${jsonEncode({
+              'nextId': nextId,
+              'remove': removals,
+              'put': [
+                for (final entry in puts.entries) {'id': entry.key, 'ref': entry.value.toJson()},
+              ],
+            })}\n';
+        await _journalFile.writeAsString(
+          line,
+          mode: FileMode.append,
+          flush: true,
+        );
+        if (await _journalFile.length() >= journalCompactBytes) {
+          await _compactJournalNow();
+        }
       });
       _writes = result.then<void>((_) {}, onError: (Object _, StackTrace _) {});
       result.then<void>(
         (_) => completer.complete(),
-        onError: (Object error, StackTrace stack) =>
-            completer.completeError(error, stack),
+        onError: (Object error, StackTrace stack) {
+          // 落盘失败时把本批变化放回未持久化集合，下次保存可以补写。
+          for (final id in removals) {
+            if (!_dirtyPuts.containsKey(id)) _dirtyRemovals.add(id);
+          }
+          puts.forEach((id, ref) {
+            if (!_dirtyPuts.containsKey(id) && !_dirtyRemovals.contains(id)) {
+              _dirtyPuts[id] = ref;
+            }
+          });
+          completer.completeError(error, stack);
+        },
       );
     });
     return completer.future;
+  }
+
+  void _enqueueCompaction() {
+    _writes = _writes
+        .then((_) => _compactJournalNow())
+        .catchError((Object _, StackTrace _) {});
+  }
+
+  Future<void> _compactJournalNow() async {
+    final journal = _journalFile;
+    if (!await journal.exists()) return;
+    final snapshot = (
+      nextId: _nextId,
+      books: Map<int, BookSourceRef>.of(_byId),
+    );
+    if (snapshot.books.isEmpty) return;
+    final document = await compute(_encodeIdentitySnapshot, snapshot);
+    await _atomicWrite(document);
+    await journal.writeAsString('', mode: FileMode.write, flush: true);
   }
 
   Future<void> _saveQuietly() => _save().catchError((Object _) {});
@@ -293,6 +452,7 @@ class BookSourceIdentityStore {
   }
 
   File get _file => File('${directory.path}/identities.json');
+  File get _journalFile => File('${directory.path}/identities.journal');
 
   static String _key(String sourceKey, String bookUrl) =>
       '$sourceKey\u0000$bookUrl';

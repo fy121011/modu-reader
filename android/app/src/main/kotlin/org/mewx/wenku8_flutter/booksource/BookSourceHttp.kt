@@ -3,6 +3,7 @@ package org.mewx.wenku8_flutter.booksource
 import java.io.IOException
 import java.io.File
 import java.net.InetAddress
+import java.net.SocketTimeoutException
 import java.net.URI
 import java.net.URL
 import java.nio.charset.Charset
@@ -382,14 +383,25 @@ internal class BookSourceHttp(
         fun checkActive() {
             if (generation != null && generation != searchGeneration) throw IOException("搜索已取消")
         }
+        // 重试共享同一个总超时预算，并把书源限速等待也计入预算，避免 Dart 超时
+        // 返回后原生请求仍在限速队列里排队继续发送。
+        val deadlineNanos = timeoutMillis
+            ?.takeIf { it > 0 }
+            ?.let { System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(it) }
         if (!skipRateLimit) rateLimiter.acquire(source, ::checkActive)
         val attempts = spec.option.retry.coerceIn(0, 10) + 1
         var attempt = 0
         while (true) {
             checkActive()
+            val remainingMillis = deadlineNanos?.let {
+                (it - System.nanoTime()) / 1_000_000L
+            }
+            if (remainingMillis != null && remainingMillis <= 0) {
+                throw SocketTimeoutException("书源请求超时")
+            }
             val call = activeClient.newCall(buildRequest(source, spec))
-            if (timeoutMillis != null && timeoutMillis > 0) {
-                call.timeout().timeout(timeoutMillis, TimeUnit.MILLISECONDS)
+            if (remainingMillis != null) {
+                call.timeout().timeout(remainingMillis, TimeUnit.MILLISECONDS)
             }
             if (generation != null) synchronized(searchCalls) {
                 checkActive()

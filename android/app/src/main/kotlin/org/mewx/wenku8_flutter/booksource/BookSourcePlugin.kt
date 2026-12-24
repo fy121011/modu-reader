@@ -163,6 +163,7 @@ class BookSourcePlugin :
                         sourceKey = stringArg(arguments, "sourceKey"),
                         keyword = stringArg(arguments, "keyword"),
                         page = intArg(arguments, "page", 1),
+                        timeoutMillis = (arguments["timeoutMillis"] as? Number)?.toLong(),
                     )
                 }
                 "exploreKinds" -> runAsync(worker, result) {

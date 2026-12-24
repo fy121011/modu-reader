@@ -57,20 +57,20 @@ class NovelSearchMerger {
       final firstSeen = _seenKeys.add(key);
       if (!firstSeen && !pin) return;
       if (firstSeen) _totalFound++;
-      _books[key] = _MergedSearchBook(book, _nextOrder++);
+      _books[key] = _MergedSearchBook(book, _nextOrder++, _query);
       _dirty = true;
     } else if (pin &&
         (!_pinned.contains(key) ||
             _officialRank(book) <= _officialRank(current.novel))) {
       if (!identical(current.novel, book)) {
         // 官网结果与书源命中同一本书时，保留官网的书籍信息作为展示行。
-        current.novel = book;
+        current.updateNovel(book, _query);
         _dirty = true;
       }
     }
     final merged = _books[key]!;
     final addedOrigin = merged.origins.add(_origin(book));
-    if (addedOrigin && merged.origins.length > 1 && merged.bucket(_query) != 3) {
+    if (addedOrigin && merged.origins.length > 1 && merged.matchBucket != 3) {
       // 来源数只在精确、标签、包含三组参与排序，其余结果保持发现顺序。
       _dirty = true;
     }
@@ -101,9 +101,7 @@ class NovelSearchMerger {
       final rightRank = _officialRank(right.value.novel);
       final count = OfficialBookService.searchSites.length;
       if (leftRank < count && rightRank < count) {
-        final match = left.value
-            .bucket(_query)
-            .compareTo(right.value.bucket(_query));
+        final match = left.value.matchBucket.compareTo(right.value.matchBucket);
         if (match != 0) return match;
       }
       final site = leftRank.compareTo(rightRank);
@@ -116,8 +114,8 @@ class NovelSearchMerger {
     rows.sort((a, b) {
       final left = a.value;
       final right = b.value;
-      final leftBucket = left.bucket(_query);
-      final bucket = leftBucket.compareTo(right.bucket(_query));
+      final leftBucket = left.matchBucket;
+      final bucket = leftBucket.compareTo(right.matchBucket);
       if (bucket != 0) return bucket;
       // Legado 只对精确、标签、包含三组按来源数排序，其余结果保持发现顺序。
       if (leftBucket != 3) {
@@ -172,20 +170,37 @@ class NovelSearchMerger {
 }
 
 class _MergedSearchBook {
-  _MergedSearchBook(this.novel, this.order);
+  _MergedSearchBook(this.novel, this.order, String query) {
+    _computeDerived(query);
+  }
 
   Novel novel;
   final int order;
   final Set<String> origins = {};
+  late int matchBucket;
+  late String _titleKey;
+  late String _authorKey;
+  late String _tagsKey;
 
-  int bucket(String query) {
+  void updateNovel(Novel value, String query) {
+    novel = value;
+    _computeDerived(query);
+  }
+
+  /// 归一化和分桶只在书目入表或替换时计算一次。排序比较器里直接比整数，
+  /// 不再对每一对比较重复跑标题/作者/标签的正则清洗。
+  void _computeDerived(String query) {
+    _titleKey = NovelSearchMerger._normalize(novel.title);
+    _authorKey = NovelSearchMerger._normalize(novel.author);
+    _tagsKey = NovelSearchMerger._normalize(novel.genre);
+    matchBucket = _matchBucket(query);
+  }
+
+  int _matchBucket(String query) {
     if (query.isEmpty) return 3;
-    final title = NovelSearchMerger._normalize(novel.title);
-    final author = NovelSearchMerger._normalize(novel.author);
-    final tags = NovelSearchMerger._normalize(novel.genre);
-    if (title == query || author == query) return 0;
-    if (tags.contains(query)) return 1;
-    if (title.contains(query) || author.contains(query)) return 2;
+    if (_titleKey == query || _authorKey == query) return 0;
+    if (_tagsKey.contains(query)) return 1;
+    if (_titleKey.contains(query) || _authorKey.contains(query)) return 2;
     return 3;
   }
 }

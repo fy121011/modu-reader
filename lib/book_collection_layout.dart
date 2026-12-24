@@ -57,14 +57,17 @@ class BookCollectionSliver extends StatefulWidget {
 
 class _BookCollectionSliverState extends State<BookCollectionSliver> {
   Widget? _rows;
-  int? _columns;
+  int? _columns, _itemCount;
   Object? _gridLayoutKey, _viewportKey;
   BookGridGeometry? _geometry;
 
   @override
   void didUpdateWidget(BookCollectionSliver oldWidget) {
     super.didUpdateWidget(oldWidget);
-    _rows = null;
+    // itemBuilder 内部读取的是 State 当前的 widget.itemBuilder；非网格列表
+    // 在 itemCount 不变时无需重建 SliverList 及其 child delegate，否则每次搜索
+    // 进度刷新都会把所有可见行标记为需要重建。
+    if (widget.grid || oldWidget.grid != widget.grid) _rows = null;
   }
 
   Widget _item(BuildContext context, int index) {
@@ -134,10 +137,12 @@ class _BookCollectionSliverState extends State<BookCollectionSliver> {
       final gridLayoutKey = _geometry?.layoutKey;
       if (_rows != null &&
           _columns == columns &&
+          _itemCount == widget.itemCount &&
           _gridLayoutKey == gridLayoutKey) {
         return _rows!;
       }
       _columns = columns;
+      _itemCount = widget.itemCount;
       _gridLayoutKey = gridLayoutKey;
       final Widget rows;
       // 已知行高让快速滚动和恢复位置直接定位目标行，跳过此前的行布局。

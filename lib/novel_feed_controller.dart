@@ -448,17 +448,27 @@ class NovelFeedController extends ChangeNotifier {
           notifyListeners();
         }
 
+        final progressById = <int, Novel>{
+          if (!replacing)
+            for (final item in pending) item.id: item,
+        };
+        final progressStartCount = progressById.length;
+
         void acceptSearchProgress(NovelSearchProgress progress) {
           if (_disposed || generation != _generation) return;
+          final previousLabel = searchProgressLabel;
           _searchProgress = progress;
           if (!retaining) {
             if (mergingSearch) {
-              // 进度回调里的 items 是各书源累积的完整快照；只把这一轮新出现的书
-              // 喂给合并器，避免每个进度事件都把所有已发现的书重新合并一遍。
-              final fresh = <Novel>[];
-              for (final book in progress.items) {
-                if (_progressSeen.add(book.id)) fresh.add(book);
-              }
+              // 数据源提供 deltaItems 时只合并本批增量；旧版快照源退化为
+              // 用 _progressSeen 过滤累计列表。合并器本身会合并跨源重复书目。
+              final delta = progress.deltaItems;
+              final fresh =
+                  delta ??
+                  [
+                    for (final book in progress.items)
+                      if (_progressSeen.add(book.id)) book,
+                  ];
               pending = _searchMerger!.merge(
                 fresh,
                 pinned: progress.officialItems,
@@ -468,37 +478,48 @@ class NovelFeedController extends ChangeNotifier {
               if (changed) {
                 _items = pending;
                 _visibleItems = null;
-                _tagSuggestions.addAll(pending.expand((book) => book.tags));
-                BookTagCatalog.shared.observe(_tagSuggestions);
+                for (final book in fresh) {
+                  _tagSuggestions.addAll(book.tags);
+                }
+                BookTagCatalog.shared.observe(fresh.map((book) => book.genre));
                 _resultStartIndex = 0;
                 _resultReplacesRetained = true;
                 _resultRevision++;
               }
               totalItems = _searchMerger!.totalFound;
-              notifyListeners();
+              if (changed || searchProgressLabel != previousLabel) {
+                notifyListeners();
+              }
               return;
             }
-            final oldCount = pending.length;
-            final merged = <int, Novel>{
-              if (!replacing)
-                for (final item in pending) item.id: item,
-              for (final item in progress.items) item.id: item,
-            };
-            final first = replacing ? 0 : oldCount;
-            pending = List.unmodifiable(merged.values);
-            replacing = false;
-            _items = pending;
-            _visibleItems = null;
-            _tagSuggestions.addAll(pending.expand((book) => book.tags));
-            BookTagCatalog.shared.observe(_tagSuggestions);
-            totalItems = pending.length;
-            if (first < pending.length) {
+            var changed = false;
+            for (final item in progress.deltaItems ?? progress.items) {
+              if (!progressById.containsKey(item.id) ||
+                  !identical(progressById[item.id], item)) {
+                progressById[item.id] = item;
+                changed = true;
+              }
+            }
+            if (changed) {
+              final first = replacing ? 0 : progressStartCount;
+              pending = List.unmodifiable(progressById.values);
+              replacing = false;
+              _items = pending;
+              _visibleItems = null;
+              final changedItems = progress.deltaItems ?? progress.items;
+              for (final book in changedItems) {
+                _tagSuggestions.addAll(book.tags);
+              }
+              BookTagCatalog.shared.observe(
+                changedItems.map((book) => book.genre),
+              );
+              totalItems = pending.length;
               _resultStartIndex = first;
               _resultReplacesRetained = false;
               _resultRevision++;
             }
           }
-          notifyListeners();
+          if (searchProgressLabel != previousLabel) notifyListeners();
         }
 
         final result =

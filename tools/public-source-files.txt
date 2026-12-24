@@ -1425,3 +1425,4 @@ test/reader_recall_index_test.dart
 test/reading_bookmarks_test.dart
 test/book_source_seed_test.dart
 test/search_stop_and_category_test.dart
+test/search_performance_and_identity_test.dart
